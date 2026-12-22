@@ -481,6 +481,9 @@ $RECYCLE.BIN/
 # Vim temporary swap files
 *.swp
 
+# Third-party test data, fetched by scripts/fetch-test-data.ps1.
+/testdata/
+
 # Local ROM images and software used for testing. These are never committed.
 /roms/
 *.rom
