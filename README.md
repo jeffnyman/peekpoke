@@ -23,6 +23,18 @@ dotnet build
 dotnet test
 ```
 
+## Testing
+
+A good chunk of the test suite leans on third-party test data, and that data is big. The CPU tests alone are about a gigabyte: ten thousand cases for every opcode, each one checked cycle by cycle. None of that lives in this repo. You fetch it once:
+
+```
+./scripts/fetch-test-data.ps1
+```
+
+That drops everything into `testdata/`, which git ignores. If you skip this step, the tests that need the data are reported as skipped rather than failed. CI doesn't get that courtesy: there, missing data is a failure.
+
+The CPU test data comes from the [SingleStepTests](https://github.com/SingleStepTests/65x02) project.
+
 ## License
 
 PeekPoke is released under the [MIT License](LICENSE).
