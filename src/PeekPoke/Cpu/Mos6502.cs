@@ -11,9 +11,9 @@ namespace PeekPoke.Cpu;
 /// matter, because hardware on the bus can see them and react to them.
 /// </para>
 /// <para>
-/// Right now this covers the documented instruction set, including NMOS
-/// decimal mode, along with the reset sequence. The undocumented opcodes and
-/// the IRQ and NMI lines aren't here yet.
+/// All 256 opcodes are here, the undocumented ones included, along with NMOS
+/// decimal mode and the reset sequence. The IRQ and NMI lines aren't here
+/// yet.
 /// </para>
 /// </remarks>
 public sealed partial class Mos6502
@@ -35,6 +35,11 @@ public sealed partial class Mos6502
     // calls for. Once the effective address is known, the step jumps here and
     // the read, write, or read-modify-write tail takes over.
     private const int AccessStep = 16;
+
+    // ANE and LXA mix in a "magic" constant that comes from analog effects
+    // on the data bus. It varies from chip to chip. This value is the one
+    // most often seen in practice.
+    private const byte UnstableMagic = 0xEE;
 
     private readonly IBus _bus;
 
@@ -99,6 +104,14 @@ public sealed partial class Mos6502
     public bool AtInstructionBoundary => _step == 0;
 
     /// <summary>
+    /// Whether the CPU has locked up after fetching one of the twelve
+    /// undocumented opcodes that halt it. A jammed CPU keeps the clock
+    /// running and the bus busy but never fetches another instruction.
+    /// <see cref="Reset"/> is the only way out.
+    /// </summary>
+    public bool IsJammed => _step != 0 && _instruction.Mode == Mode.Jam;
+
+    /// <summary>
     /// Pulls the reset line. Whatever the CPU was doing is abandoned, and the
     /// next seven cycles run the reset sequence, ending with the program
     /// counter loaded from the vector at $FFFC.
@@ -110,9 +123,6 @@ public sealed partial class Mos6502
     }
 
     /// <summary>Runs the CPU for exactly one clock cycle.</summary>
-    /// <exception cref="NotSupportedException">
-    /// The CPU fetched an opcode that isn't implemented yet.
-    /// </exception>
     public void Tick()
     {
         if (_step == 0)
@@ -149,6 +159,7 @@ public sealed partial class Mos6502
             case Mode.Push: TickPush(); break;
             case Mode.Pull: TickPull(); break;
             case Mode.Interrupt: TickInterrupt(); break;
+            case Mode.Jam: TickJam(); break;
         }
     }
 
@@ -173,14 +184,7 @@ public sealed partial class Mos6502
             return;
         }
 
-        var opcode = Read(PC++);
-        _instruction = Instructions[opcode];
-
-        if (_instruction.Operation == Operation.Unimplemented)
-        {
-            throw new NotSupportedException($"Opcode ${opcode:X2} isn't implemented yet.");
-        }
-
+        _instruction = Instructions[Read(PC++)];
         _step = 1;
     }
 
@@ -196,7 +200,10 @@ public sealed partial class Mos6502
                 break;
 
             case Access.Write:
-                Write(_address, ValueToWrite());
+                // The value comes first because the unstable stores can
+                // change the address they write to.
+                var value = ValueToWrite();
+                Write(_address, value);
                 Finish();
                 break;
 
@@ -666,6 +673,35 @@ public sealed partial class Mos6502
                 PC = (ushort)((Read((ushort)(_pointer + 1)) << 8) | _data);
                 _resetting = false;
                 Finish();
+                break;
+        }
+    }
+
+    // A jammed CPU settles into putting $FFFF on the address bus forever,
+    // after a brief detour past $FFFE. The step never returns to zero, so no
+    // further instruction is ever fetched.
+    private void TickJam()
+    {
+        switch (_step)
+        {
+            case 1:
+                Read(PC);
+                _step = 2;
+                break;
+
+            case 2:
+                Read(0xFFFF);
+                _step = 3;
+                break;
+
+            case 3:
+            case 4:
+                Read(0xFFFE);
+                _step++;
+                break;
+
+            default:
+                Read(0xFFFF);
                 break;
         }
     }

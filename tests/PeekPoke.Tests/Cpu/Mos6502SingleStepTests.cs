@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 
 using PeekPoke.Cpu;
@@ -11,28 +12,12 @@ namespace PeekPoke.Tests.Cpu;
 /// </summary>
 public sealed class Mos6502SingleStepTests
 {
-    // The 151 documented opcodes. This list is kept here on purpose, rather
-    // than read out of the CPU, so the tests don't lean on the thing they're
-    // supposed to be checking.
-    private static readonly string[] Documented =
-    [
-        "00", "01", "05", "06", "08", "09", "0a", "0d", "0e", "10", "11", "15", "16", "18", "19", "1d",
-        "1e", "20", "21", "24", "25", "26", "28", "29", "2a", "2c", "2d", "2e", "30", "31", "35", "36",
-        "38", "39", "3d", "3e", "40", "41", "45", "46", "48", "49", "4a", "4c", "4d", "4e", "50", "51",
-        "55", "56", "58", "59", "5d", "5e", "60", "61", "65", "66", "68", "69", "6a", "6c", "6d", "6e",
-        "70", "71", "75", "76", "78", "79", "7d", "7e", "81", "84", "85", "86", "88", "8a", "8c", "8d",
-        "8e", "90", "91", "94", "95", "96", "98", "99", "9a", "9d", "a0", "a1", "a2", "a4", "a5", "a6",
-        "a8", "a9", "aa", "ac", "ad", "ae", "b0", "b1", "b4", "b5", "b6", "b8", "b9", "ba", "bc", "bd",
-        "be", "c0", "c1", "c4", "c5", "c6", "c8", "c9", "ca", "cc", "cd", "ce", "d0", "d1", "d5", "d6",
-        "d8", "d9", "dd", "de", "e0", "e1", "e4", "e5", "e6", "e8", "e9", "ea", "ec", "ed", "ee", "f0",
-        "f1", "f5", "f6", "f8", "f9", "fd", "fe",
-    ];
-
-    public static TheoryData<string> DocumentedOpcodes() => [.. Documented];
+    public static TheoryData<string> AllOpcodes() =>
+        [.. Enumerable.Range(0, 256).Select(opcode => opcode.ToString("x2", CultureInfo.InvariantCulture))];
 
     [Theory]
-    [MemberData(nameof(DocumentedOpcodes))]
-    public void DocumentedOpcodeMatchesCycleForCycle(string opcode)
+    [MemberData(nameof(AllOpcodes))]
+    public void OpcodeMatchesCycleForCycle(string opcode)
     {
         var path = TestData.Require("65x02", "6502", "v1", $"{opcode}.json");
         using var document = JsonDocument.Parse(File.ReadAllBytes(path));
@@ -78,12 +63,17 @@ public sealed class Mos6502SingleStepTests
         };
 
         // No 6502 instruction runs longer than eight cycles, so the cap is
-        // only there to stop a broken CPU from spinning forever.
+        // only there to stop a broken CPU from spinning forever. The opcodes
+        // that jam the CPU never finish at all, so for those the test data
+        // records a fixed number of cycles and that's how many get run.
+        var expectedCount = expectedCycles.GetArrayLength();
         do
         {
             cpu.Tick();
         }
-        while (!cpu.AtInstructionBoundary && bus.Accesses.Count < 16);
+        while (cpu.IsJammed
+            ? bus.Accesses.Count < expectedCount
+            : !cpu.AtInstructionBoundary && bus.Accesses.Count < 16);
 
         var problems = new List<string>();
 
@@ -92,7 +82,11 @@ public sealed class Mos6502SingleStepTests
         Check(problems, "A", final.GetProperty("a").GetInt32(), cpu.A);
         Check(problems, "X", final.GetProperty("x").GetInt32(), cpu.X);
         Check(problems, "Y", final.GetProperty("y").GetInt32(), cpu.Y);
-        Check(problems, "P", final.GetProperty("p").GetInt32(), cpu.P);
+
+        // Some of the test files record the status with the break bit set and
+        // some don't. The break bit isn't a real flag inside the CPU, so it's
+        // left out of the comparison.
+        Check(problems, "P", final.GetProperty("p").GetInt32() & ~0x10, cpu.P);
 
         foreach (var cell in final.GetProperty("ram").EnumerateArray())
         {

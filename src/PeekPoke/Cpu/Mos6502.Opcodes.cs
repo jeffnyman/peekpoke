@@ -4,11 +4,14 @@ public sealed partial class Mos6502
 {
     private enum Operation : byte
     {
-        Unimplemented,
         Adc, And, Asl, Bcc, Bcs, Beq, Bit, Bmi, Bne, Bpl, Brk, Bvc, Bvs,
         Clc, Cld, Cli, Clv, Cmp, Cpx, Cpy, Dec, Dex, Dey, Eor, Inc, Inx, Iny,
         Jmp, Jsr, Lda, Ldx, Ldy, Lsr, Nop, Ora, Pha, Php, Pla, Plp, Rol, Ror,
         Rti, Rts, Sbc, Sec, Sed, Sei, Sta, Stx, Sty, Tax, Tay, Tsx, Txa, Txs, Tya,
+
+        // Undocumented.
+        Alr, Anc, Ane, Arr, Dcp, Isc, Jam, Las, Lax, Lxa, Rla, Rra, Sax, Sbx,
+        Sha, Shx, Shy, Slo, Sre, Tas,
     }
 
     // Addressing modes, plus the handful of instructions whose cycle
@@ -35,6 +38,7 @@ public sealed partial class Mos6502
         Push,
         Pull,
         Interrupt,
+        Jam,
     }
 
     // What an instruction does with its operand once the address is known.
@@ -175,6 +179,89 @@ public sealed partial class Mos6502
         Special(Operation.Plp, Mode.Pull, 0x28);
         Special(Operation.Brk, Mode.Interrupt, 0x00);
 
+        AddUndocumented(table);
+
         return table;
+    }
+
+    // None of these were designed. They're what falls out of the decoding
+    // logic when it's handed an opcode nobody planned for, and plenty of
+    // software came to depend on them anyway.
+    private static void AddUndocumented(Instruction[] table)
+    {
+        void Add(Operation operation, Mode mode, Access access, params byte[] opcodes)
+        {
+            foreach (var opcode in opcodes)
+            {
+                table[opcode] = new Instruction(operation, mode, access);
+            }
+        }
+
+        void AddForms(Operation operation, Access access, params (Mode Mode, byte Opcode)[] forms)
+        {
+            foreach (var (mode, opcode) in forms)
+            {
+                table[opcode] = new Instruction(operation, mode, access);
+            }
+        }
+
+        // A read-modify-write glued to a second operation on the accumulator.
+        AddForms(Operation.Slo, Access.ReadModifyWrite,
+            (Mode.ZeroPage, 0x07), (Mode.ZeroPageX, 0x17), (Mode.Absolute, 0x0F), (Mode.AbsoluteX, 0x1F),
+            (Mode.AbsoluteY, 0x1B), (Mode.IndexedIndirect, 0x03), (Mode.IndirectIndexed, 0x13));
+        AddForms(Operation.Rla, Access.ReadModifyWrite,
+            (Mode.ZeroPage, 0x27), (Mode.ZeroPageX, 0x37), (Mode.Absolute, 0x2F), (Mode.AbsoluteX, 0x3F),
+            (Mode.AbsoluteY, 0x3B), (Mode.IndexedIndirect, 0x23), (Mode.IndirectIndexed, 0x33));
+        AddForms(Operation.Sre, Access.ReadModifyWrite,
+            (Mode.ZeroPage, 0x47), (Mode.ZeroPageX, 0x57), (Mode.Absolute, 0x4F), (Mode.AbsoluteX, 0x5F),
+            (Mode.AbsoluteY, 0x5B), (Mode.IndexedIndirect, 0x43), (Mode.IndirectIndexed, 0x53));
+        AddForms(Operation.Rra, Access.ReadModifyWrite,
+            (Mode.ZeroPage, 0x67), (Mode.ZeroPageX, 0x77), (Mode.Absolute, 0x6F), (Mode.AbsoluteX, 0x7F),
+            (Mode.AbsoluteY, 0x7B), (Mode.IndexedIndirect, 0x63), (Mode.IndirectIndexed, 0x73));
+        AddForms(Operation.Dcp, Access.ReadModifyWrite,
+            (Mode.ZeroPage, 0xC7), (Mode.ZeroPageX, 0xD7), (Mode.Absolute, 0xCF), (Mode.AbsoluteX, 0xDF),
+            (Mode.AbsoluteY, 0xDB), (Mode.IndexedIndirect, 0xC3), (Mode.IndirectIndexed, 0xD3));
+        AddForms(Operation.Isc, Access.ReadModifyWrite,
+            (Mode.ZeroPage, 0xE7), (Mode.ZeroPageX, 0xF7), (Mode.Absolute, 0xEF), (Mode.AbsoluteX, 0xFF),
+            (Mode.AbsoluteY, 0xFB), (Mode.IndexedIndirect, 0xE3), (Mode.IndirectIndexed, 0xF3));
+
+        // Loads and stores that involve A and X together.
+        AddForms(Operation.Lax, Access.Read,
+            (Mode.ZeroPage, 0xA7), (Mode.ZeroPageY, 0xB7), (Mode.Absolute, 0xAF), (Mode.AbsoluteY, 0xBF),
+            (Mode.IndexedIndirect, 0xA3), (Mode.IndirectIndexed, 0xB3));
+        AddForms(Operation.Sax, Access.Write,
+            (Mode.ZeroPage, 0x87), (Mode.ZeroPageY, 0x97), (Mode.Absolute, 0x8F), (Mode.IndexedIndirect, 0x83));
+
+        // Immediate-mode oddities, including a second copy of SBC.
+        Add(Operation.Anc, Mode.Immediate, Access.Read, 0x0B, 0x2B);
+        Add(Operation.Alr, Mode.Immediate, Access.Read, 0x4B);
+        Add(Operation.Arr, Mode.Immediate, Access.Read, 0x6B);
+        Add(Operation.Sbx, Mode.Immediate, Access.Read, 0xCB);
+        Add(Operation.Sbc, Mode.Immediate, Access.Read, 0xEB);
+
+        // The unstable ones. On real hardware their results can depend on
+        // the individual chip, its temperature, and what else is on the bus.
+        // What's here is the behavior that's most commonly observed.
+        Add(Operation.Ane, Mode.Immediate, Access.Read, 0x8B);
+        Add(Operation.Lxa, Mode.Immediate, Access.Read, 0xAB);
+        Add(Operation.Las, Mode.AbsoluteY, Access.Read, 0xBB);
+        Add(Operation.Tas, Mode.AbsoluteY, Access.Write, 0x9B);
+        Add(Operation.Shx, Mode.AbsoluteY, Access.Write, 0x9E);
+        Add(Operation.Shy, Mode.AbsoluteX, Access.Write, 0x9C);
+        AddForms(Operation.Sha, Access.Write,
+            (Mode.AbsoluteY, 0x9F), (Mode.IndirectIndexed, 0x93));
+
+        // NOPs of every size. The ones with an operand still go through the
+        // motions of fetching it.
+        Add(Operation.Nop, Mode.Implied, Access.None, 0x1A, 0x3A, 0x5A, 0x7A, 0xDA, 0xFA);
+        Add(Operation.Nop, Mode.Immediate, Access.Read, 0x80, 0x82, 0x89, 0xC2, 0xE2);
+        Add(Operation.Nop, Mode.ZeroPage, Access.Read, 0x04, 0x44, 0x64);
+        Add(Operation.Nop, Mode.ZeroPageX, Access.Read, 0x14, 0x34, 0x54, 0x74, 0xD4, 0xF4);
+        Add(Operation.Nop, Mode.Absolute, Access.Read, 0x0C);
+        Add(Operation.Nop, Mode.AbsoluteX, Access.Read, 0x1C, 0x3C, 0x5C, 0x7C, 0xDC, 0xFC);
+
+        // And the twelve that lock the CPU up until it's reset.
+        Add(Operation.Jam, Mode.Jam, Access.None,
+            0x02, 0x12, 0x22, 0x32, 0x42, 0x52, 0x62, 0x72, 0x92, 0xB2, 0xD2, 0xF2);
     }
 }
