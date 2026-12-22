@@ -97,6 +97,32 @@ public sealed class Mos6502Tests
         Assert.Equal(0x20, cpu.P);
     }
 
+    [Fact]
+    public void JamOpcodeLocksTheCpuUntilReset()
+    {
+        var bus = new RecordingBus();
+        bus.Load(0x0000, 0x02);
+        bus.Load(0xFFFC, 0x00, 0xC0);
+        bus.Load(0xC000, 0xEA); // NOP
+        var cpu = new Mos6502(bus);
+
+        for (var cycle = 0; cycle < 100; cycle++)
+        {
+            cpu.Tick();
+        }
+
+        Assert.True(cpu.IsJammed);
+        Assert.False(cpu.AtInstructionBoundary);
+        Assert.Equal(new BusAccess(0xFFFF, 0x00, IsWrite: false), bus.Accesses[^1]);
+
+        cpu.Reset();
+        RunToBoundary(cpu);
+        RunToBoundary(cpu);
+
+        Assert.False(cpu.IsJammed);
+        Assert.Equal(0xC001, cpu.PC);
+    }
+
     private static void RunToBoundary(Mos6502 cpu)
     {
         do
