@@ -12,8 +12,7 @@ namespace PeekPoke.Cpu;
 /// </para>
 /// <para>
 /// All 256 opcodes are here, the undocumented ones included, along with NMOS
-/// decimal mode and the reset sequence. The IRQ and NMI lines aren't here
-/// yet.
+/// decimal mode, the reset sequence, and the IRQ and NMI lines.
 /// </para>
 /// </remarks>
 public sealed partial class Mos6502
@@ -28,8 +27,9 @@ public sealed partial class Mos6502
     private const byte FlagNegative = 0x80;
 
     private const ushort StackPage = 0x0100;
+    private const ushort NmiVector = 0xFFFA;
     private const ushort ResetVector = 0xFFFC;
-    private const ushort BreakVector = 0xFFFE;
+    private const ushort IrqVector = 0xFFFE;
 
     // Steps below this number belong to whatever sequence the addressing mode
     // calls for. Once the effective address is known, the step jumps here and
@@ -50,6 +50,19 @@ public sealed partial class Mos6502
     private byte _data;
     private byte _p = FlagUnused;
     private bool _resetting;
+
+    // Interrupt bookkeeping. The lines are sampled at the end of every cycle,
+    // and what was sampled only becomes visible to the CPU on the cycle
+    // after. That one-cycle lag is why an interrupt has to show up before an
+    // instruction's last cycle in order to be taken when it ends.
+    private bool _irqSampled;
+    private bool _nmiLineWas;
+    private bool _nmiLatched;
+    private bool _pollNow;
+    private bool _pollEarlier;
+    private bool _servicing;
+    private bool _serviceNext;
+    private int _branchCycles;
 
     /// <summary>Creates a CPU attached to the given bus.</summary>
     /// <param name="bus">The bus the CPU reads from and writes to.</param>
@@ -104,6 +117,29 @@ public sealed partial class Mos6502
     public bool AtInstructionBoundary => _step == 0;
 
     /// <summary>
+    /// The IRQ line. Set it to <see langword="true"/> while a device is
+    /// asking for an interrupt.
+    /// </summary>
+    /// <remarks>
+    /// IRQ is level-sensitive: the CPU keeps responding for as long as the
+    /// line is held and the interrupt-disable flag is clear. It's up to the
+    /// device (or whatever is standing in for it) to let go of the line once
+    /// it has been acknowledged.
+    /// </remarks>
+    public bool IrqLine { get; set; }
+
+    /// <summary>
+    /// The NMI line. Set it to <see langword="true"/> while a device is
+    /// asserting it.
+    /// </summary>
+    /// <remarks>
+    /// NMI is edge-sensitive: the CPU responds once each time the line goes
+    /// from released to asserted, no matter how long it's then held, and the
+    /// interrupt-disable flag has no say in it.
+    /// </remarks>
+    public bool NmiLine { get; set; }
+
+    /// <summary>
     /// Whether the CPU has locked up after fetching one of the twelve
     /// undocumented opcodes that halt it. A jammed CPU keeps the clock
     /// running and the bus busy but never fetches another instruction.
@@ -119,11 +155,63 @@ public sealed partial class Mos6502
     public void Reset()
     {
         _resetting = true;
+        _servicing = false;
+        _serviceNext = false;
+        _nmiLatched = false;
         _step = 0;
     }
 
     /// <summary>Runs the CPU for exactly one clock cycle.</summary>
     public void Tick()
+    {
+        // Decide up front whether an interrupt would be recognized on this
+        // cycle. It has to happen before the cycle runs, because a cycle that
+        // changes the interrupt-disable flag (CLI, SEI, PLP) is judged by the
+        // flag's old value. That's the reason CLI lets one more instruction
+        // through before a waiting IRQ is taken.
+        _pollNow = _nmiLatched || (_irqSampled && !GetFlag(FlagInterruptDisable));
+
+        RunCycle();
+
+        if (_step == 0)
+        {
+            _serviceNext = InterruptRecognized();
+        }
+
+        // Sample the lines for the next cycle to see.
+        if (NmiLine && !_nmiLineWas)
+        {
+            _nmiLatched = true;
+        }
+
+        _nmiLineWas = NmiLine;
+        _irqSampled = IrqLine;
+    }
+
+    // Called on the cycle that ends an instruction, to decide whether what
+    // comes next is an interrupt rather than another opcode.
+    private bool InterruptRecognized()
+    {
+        switch (_instruction.Mode)
+        {
+            // The first instruction of an interrupt handler always runs.
+            // Anything still waiting gets picked up after it.
+            case Mode.Interrupt:
+                return false;
+
+            // Branches check on their second cycle. A taken branch that stays
+            // on the same page does not check again on its third, so an
+            // interrupt arriving right then waits out one more instruction.
+            // A branch that crosses a page does check again on its fourth.
+            case Mode.Branch:
+                return _branchCycles == 3 ? _pollEarlier : _pollEarlier || _pollNow;
+
+            default:
+                return _pollNow;
+        }
+    }
+
+    private void RunCycle()
     {
         if (_step == 0)
         {
@@ -176,9 +264,14 @@ public sealed partial class Mos6502
     // Cycle 1 of everything: fetch the opcode, or start a reset.
     private void Begin()
     {
-        if (_resetting)
+        // Reset and the hardware interrupts take the place of an opcode
+        // fetch. The CPU still reads the opcode, then throws it away and
+        // doesn't move the program counter.
+        if (_resetting || _serviceNext)
         {
             Read(PC);
+            _servicing = !_resetting;
+            _serviceNext = false;
             _instruction = new Instruction(Operation.Brk, Mode.Interrupt, Access.None);
             _step = 1;
             return;
@@ -395,6 +488,8 @@ public sealed partial class Mos6502
         {
             case 1:
                 _data = Read(PC++);
+                _pollEarlier = _pollNow;
+                _branchCycles = 2;
                 if (BranchTaken())
                 {
                     _step = 2;
@@ -412,6 +507,7 @@ public sealed partial class Mos6502
                 if ((_address & 0xFF00) == (PC & 0xFF00))
                 {
                     PC = _address;
+                    _branchCycles = 3;
                     Finish();
                 }
                 else
@@ -427,6 +523,7 @@ public sealed partial class Mos6502
             default:
                 Read(PC);
                 PC = _address;
+                _branchCycles = 4;
                 Finish();
                 break;
         }
@@ -628,19 +725,25 @@ public sealed partial class Mos6502
         }
     }
 
-    // BRK and reset share one sequence, because inside the chip they really
-    // are the same thing. Reset just keeps the CPU from writing, so its three
-    // "pushes" turn into reads that still move the stack pointer.
+    // BRK, IRQ, NMI, and reset all share one sequence, because inside the
+    // chip they really are the same thing with small differences:
+    //
+    //   - BRK skips the byte after it and sets the break bit in the status
+    //     it pushes. That bit is the only way a handler can tell a BRK from
+    //     an IRQ, since both go through the same vector.
+    //   - Reset keeps the CPU from writing, so its three "pushes" turn into
+    //     reads that still move the stack pointer.
+    //   - The vector isn't chosen until the last moment. If an NMI has shown
+    //     up by then, it takes over the sequence, even one that started out
+    //     as a BRK or an IRQ.
     private void TickInterrupt()
     {
         switch (_step)
         {
             case 1:
                 Read(PC);
-                if (!_resetting)
+                if (!_resetting && !_servicing)
                 {
-                    // BRK skips the byte after it, which is why it's often
-                    // treated as a two-byte instruction.
                     PC++;
                 }
 
@@ -658,12 +761,25 @@ public sealed partial class Mos6502
                 break;
 
             case 4:
-                PushUnlessResetting((byte)(_p | FlagBreak));
+                PushUnlessResetting(_servicing ? _p : (byte)(_p | FlagBreak));
                 _step = 5;
                 break;
 
             case 5:
-                _pointer = _resetting ? ResetVector : BreakVector;
+                if (_resetting)
+                {
+                    _pointer = ResetVector;
+                }
+                else if (_nmiLatched)
+                {
+                    _pointer = NmiVector;
+                    _nmiLatched = false;
+                }
+                else
+                {
+                    _pointer = IrqVector;
+                }
+
                 _data = Read(_pointer);
                 SetFlag(FlagInterruptDisable, true);
                 _step = 6;
@@ -672,6 +788,7 @@ public sealed partial class Mos6502
             default:
                 PC = (ushort)((Read((ushort)(_pointer + 1)) << 8) | _data);
                 _resetting = false;
+                _servicing = false;
                 Finish();
                 break;
         }
