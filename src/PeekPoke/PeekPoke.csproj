@@ -1,0 +1,21 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>true</IsPackable>
+    <PackageId>PeekPoke</PackageId>
+    <Version>0.1.0-alpha.1</Version>
+    <Authors>Jeff Nyman</Authors>
+    <Description>A cleanroom Commodore 64/128 emulator core. Headless and deterministic: you bring the ROMs and the screen.</Description>
+    <PackageTags>commodore;c64;c128;emulator;6502;retro</PackageTags>
+    <PackageProjectUrl>https://github.com/jeffnyman/peekpoke</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/jeffnyman/peekpoke</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageReadmeFile>README.md</PackageReadmeFile>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <None Include="../../README.md" Pack="true" PackagePath="/" />
+  </ItemGroup>
+
+</Project>
