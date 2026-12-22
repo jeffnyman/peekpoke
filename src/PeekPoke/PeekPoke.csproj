@@ -10,6 +10,7 @@
     <PackageProjectUrl>https://github.com/jeffnyman/peekpoke</PackageProjectUrl>
     <RepositoryUrl>https://github.com/jeffnyman/peekpoke</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>

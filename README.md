@@ -22,3 +22,7 @@ You'll need the .NET 10 SDK.
 dotnet build
 dotnet test
 ```
+
+## License
+
+PeekPoke is released under the [MIT License](LICENSE).
