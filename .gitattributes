@@ -1,0 +1,21 @@
+* text=auto
+
+*.cs      text diff=csharp
+*.csproj  text
+*.props   text
+*.targets text
+*.sln     text
+*.slnx    text
+*.md      text
+*.sh      text eol=lf
+
+# Emulator media and ROM images
+*.bin binary
+*.rom binary
+*.prg binary
+*.d64 binary
+*.g64 binary
+*.t64 binary
+*.tap binary
+*.crt binary
+*.png binary
