@@ -13,5 +13,15 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+      - uses: actions/cache@v4
+        with:
+          path: testdata
+          key: testdata-${{ hashFiles('scripts/fetch-test-data.ps1') }}
+      - name: Fetch test data
+        shell: pwsh
+        run: ./scripts/fetch-test-data.ps1
+      - run: dotnet format --verify-no-changes
       - run: dotnet build --configuration Release
       - run: dotnet test --configuration Release --no-build
+        env:
+          PEEKPOKE_REQUIRE_TESTDATA: 1
