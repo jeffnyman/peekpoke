@@ -70,6 +70,28 @@ public sealed partial class Mos6502
                 SetFlag(FlagNegative, (value & 0x80) != 0);
                 SetFlag(FlagOverflow, (value & 0x40) != 0);
                 break;
+
+            // From here down it's the undocumented ones. The undocumented
+            // NOPs that take an operand land here too, and do nothing with it.
+            case Operation.Nop: break;
+            case Operation.Lax: SetNegativeAndZero(A = X = value); break;
+            case Operation.Las: SetNegativeAndZero(A = X = S = (byte)(value & S)); break;
+            case Operation.Anc:
+                SetNegativeAndZero(A &= value);
+                SetFlag(FlagCarry, (A & 0x80) != 0);
+                break;
+            case Operation.Alr:
+                A &= value;
+                SetNegativeAndZero(A = ShiftRight(A));
+                break;
+            case Operation.Arr: AndThenRotateRight(value); break;
+            case Operation.Sbx:
+                var both = (byte)(A & X);
+                SetFlag(FlagCarry, both >= value);
+                SetNegativeAndZero(X = (byte)(both - value));
+                break;
+            case Operation.Ane: SetNegativeAndZero(A = (byte)((A | UnstableMagic) & X & value)); break;
+            case Operation.Lxa: SetNegativeAndZero(A = X = (byte)((A | UnstableMagic) & value)); break;
         }
     }
 
@@ -78,41 +100,134 @@ public sealed partial class Mos6502
         Operation.Sta => A,
         Operation.Stx => X,
         Operation.Sty => Y,
+        Operation.Sax => (byte)(A & X),
+        Operation.Sha => UnstableStore((byte)(A & X)),
+        Operation.Shx => UnstableStore(X),
+        Operation.Shy => UnstableStore(Y),
+        Operation.Tas => UnstableStore(S = (byte)(A & X)),
         _ => 0,
     };
+
+    // SHA, SHX, SHY, and TAS all store a register ANDed with the high byte of
+    // the target address plus one. Stranger still, when indexing crosses a
+    // page, that same ANDed value ends up as the high byte of the address
+    // that actually gets written to.
+    private byte UnstableStore(byte register)
+    {
+        var high = (byte)(_pointer >> 8);
+        var value = (byte)(register & (high + 1));
+
+        if ((_address >> 8) != high)
+        {
+            _address = (ushort)((value << 8) | (_address & 0x00FF));
+        }
+
+        return value;
+    }
 
     private byte ExecuteModify(byte value)
     {
         switch (_instruction.Operation)
         {
-            case Operation.Asl:
-                SetFlag(FlagCarry, (value & 0x80) != 0);
-                value <<= 1;
-                break;
-            case Operation.Lsr:
-                SetFlag(FlagCarry, (value & 0x01) != 0);
-                value >>= 1;
-                break;
-            case Operation.Rol:
-                {
-                    var carryIn = (byte)(_p & FlagCarry);
-                    SetFlag(FlagCarry, (value & 0x80) != 0);
-                    value = (byte)((value << 1) | carryIn);
-                    break;
-                }
-            case Operation.Ror:
-                {
-                    var carryIn = (byte)((_p & FlagCarry) << 7);
-                    SetFlag(FlagCarry, (value & 0x01) != 0);
-                    value = (byte)((value >> 1) | carryIn);
-                    break;
-                }
+            case Operation.Asl: value = ShiftLeft(value); break;
+            case Operation.Lsr: value = ShiftRight(value); break;
+            case Operation.Rol: value = RotateLeft(value); break;
+            case Operation.Ror: value = RotateRight(value); break;
             case Operation.Inc: value++; break;
             case Operation.Dec: value--; break;
+
+            // The undocumented combinations: each one is a documented
+            // read-modify-write followed by a second operation that uses the
+            // result, and it's the second operation that sets the flags.
+            case Operation.Slo:
+                value = ShiftLeft(value);
+                SetNegativeAndZero(A |= value);
+                return value;
+            case Operation.Rla:
+                value = RotateLeft(value);
+                SetNegativeAndZero(A &= value);
+                return value;
+            case Operation.Sre:
+                value = ShiftRight(value);
+                SetNegativeAndZero(A ^= value);
+                return value;
+            case Operation.Rra:
+                value = RotateRight(value);
+                AddWithCarry(value);
+                return value;
+            case Operation.Dcp:
+                value--;
+                Compare(A, value);
+                return value;
+            case Operation.Isc:
+                value++;
+                SubtractWithCarry(value);
+                return value;
         }
 
         SetNegativeAndZero(value);
         return value;
+    }
+
+    private byte ShiftLeft(byte value)
+    {
+        SetFlag(FlagCarry, (value & 0x80) != 0);
+        return (byte)(value << 1);
+    }
+
+    private byte ShiftRight(byte value)
+    {
+        SetFlag(FlagCarry, (value & 0x01) != 0);
+        return (byte)(value >> 1);
+    }
+
+    private byte RotateLeft(byte value)
+    {
+        var carryIn = _p & FlagCarry;
+        SetFlag(FlagCarry, (value & 0x80) != 0);
+        return (byte)((value << 1) | carryIn);
+    }
+
+    private byte RotateRight(byte value)
+    {
+        var carryIn = (_p & FlagCarry) << 7;
+        SetFlag(FlagCarry, (value & 0x01) != 0);
+        return (byte)((value >> 1) | carryIn);
+    }
+
+    // ARR is AND followed by ROR, except the rotate happens partway through
+    // the adder, so carry and overflow come out of the middle of the result
+    // rather than off the end. In decimal mode it gets a BCD fixup as well.
+    private void AndThenRotateRight(byte value)
+    {
+        var anded = (byte)(A & value);
+        var carryIn = (_p & FlagCarry) << 7;
+        A = (byte)((anded >> 1) | carryIn);
+
+        if (!GetFlag(FlagDecimal))
+        {
+            SetNegativeAndZero(A);
+            SetFlag(FlagCarry, (A & 0x40) != 0);
+            SetFlag(FlagOverflow, ((A ^ (A << 1)) & 0x40) != 0);
+            return;
+        }
+
+        SetFlag(FlagNegative, carryIn != 0);
+        SetFlag(FlagZero, A == 0);
+        SetFlag(FlagOverflow, ((anded ^ A) & 0x40) != 0);
+
+        if ((anded & 0x0F) + (anded & 0x01) > 0x05)
+        {
+            A = (byte)((A & 0xF0) | ((A + 0x06) & 0x0F));
+        }
+
+        var carryOut = (anded & 0xF0) + (anded & 0x10) > 0x50;
+        if (carryOut)
+        {
+            A += 0x60;
+        }
+
+        SetFlag(FlagCarry, carryOut);
     }
 
     private bool BranchTaken() => _instruction.Operation switch
