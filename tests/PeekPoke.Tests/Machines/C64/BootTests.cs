@@ -13,6 +13,8 @@ public sealed class BootTests
     // machine runs just under a million cycles a second. This is generous.
     private const long BootBudget = 5_000_000;
 
+    private const int CyclesPerSecond = 985_248;
+
     [Fact]
     public void BootsToTheReadyPrompt()
     {
@@ -56,6 +58,59 @@ public sealed class BootTests
         Assert.Equal("    **** COMMODORE 64 BASIC V2 ****", Screen.Row(c64.Memory, 1));
     }
 
+    // The KERNAL sets a timer on the first CIA to interrupt sixty times a
+    // second, and uses it to count time in three bytes at $A0-$A2.
+    [Fact]
+    public void JiffyClockCountsSixtiethsOfASecond()
+    {
+        var c64 = new Commodore64(LocalRoms.RequireC64());
+        RunUntil(c64, () => Screen.Row(c64.Memory, 5) == "READY.");
+        var before = Jiffies(c64);
+
+        c64.Run(CyclesPerSecond);
+
+        Assert.InRange(Jiffies(c64) - before, 59, 61);
+    }
+
+    // The same interrupt blinks the cursor: every twenty of them, the
+    // character under it flips between itself and its reverse. Under the
+    // prompt that's a space (32) and a solid block (160).
+    [Fact]
+    public void CursorBlinksUnderThePrompt()
+    {
+        var c64 = new Commodore64(LocalRoms.RequireC64());
+        RunUntil(c64, () => Screen.Row(c64.Memory, 5) == "READY.");
+        const int CursorCell = 0x0400 + (6 * Screen.Columns);
+
+        var seen = new List<byte>();
+        for (var frame = 0; frame < 100; frame++)
+        {
+            c64.RunFrame();
+            var code = c64.Memory.Ram[CursorCell];
+            if (seen.Count == 0 || seen[^1] != code)
+            {
+                seen.Add(code);
+            }
+        }
+
+        // A hundred PAL frames is two seconds, or 120 interrupts, which is
+        // six flips. Count the state it started in and that's seven, or
+        // eight if a flip lands right at the edge.
+        Assert.InRange(seen.Count, 7, 8);
+        Assert.All(seen, code => Assert.True(code is 32 or 160, $"Unexpected screen code {code} under the cursor."));
+    }
+
+    [Fact]
+    public void KernalLeavesTheVideoChipLookingAtTheBottomOfMemory()
+    {
+        var c64 = new Commodore64(LocalRoms.RequireC64());
+
+        RunUntil(c64, () => Screen.Row(c64.Memory, 5) == "READY.");
+
+        Assert.Equal(0x03, c64.Cia2.PortA & 0x03);
+        Assert.Equal(0x3F, c64.Cia2.Read(0xDD02));
+    }
+
     // Compares the picture against screen memory, one character cell at a
     // time: every cell should show the shape the character ROM holds for
     // that screen code, in that cell's color, on the background color.
@@ -97,6 +152,9 @@ public sealed class BootTests
             }
         }
     }
+
+    private static int Jiffies(Commodore64 c64) =>
+        (c64.Memory.Ram[0xA0] << 16) | (c64.Memory.Ram[0xA1] << 8) | c64.Memory.Ram[0xA2];
 
     private static void RunUntil(Commodore64 c64, Func<bool> done)
     {

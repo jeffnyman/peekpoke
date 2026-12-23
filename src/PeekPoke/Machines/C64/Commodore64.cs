@@ -16,12 +16,19 @@ namespace PeekPoke.Machines.C64;
 /// </para>
 /// <para>
 /// This is a PAL machine, and it's still being built. So far it has a CPU,
-/// memory, and a video chip that can draw text. There's no sound and no
-/// keyboard yet.
+/// memory, a video chip that can draw text, and the two CIAs with their
+/// timers. There's no sound and no keyboard yet.
 /// </para>
 /// </remarks>
 public sealed class Commodore64
 {
+    // The time-of-day clocks count mains cycles, and PAL countries run on
+    // 50 Hz. A PAL machine's clock is 985,248 Hz, so that's one mains cycle
+    // about every 19,705 clock cycles.
+    private const int CyclesPerMainsCycle = 19_705;
+
+    private int _cyclesToMainsCycle = CyclesPerMainsCycle;
+
     /// <summary>
     /// Creates a machine with the given ROMs, as if it had just been switched
     /// on. The first seven cycles it runs will be the CPU's reset sequence.
@@ -32,7 +39,7 @@ public sealed class Commodore64
         ArgumentNullException.ThrowIfNull(roms);
         Memory = new C64Memory(roms);
         Vic = new VicII(Memory);
-        Memory.Attach(Vic);
+        Memory.Attach(Vic, Cia1, Cia2);
         Cpu = new Mos6502(Memory);
         Reset();
     }
@@ -46,17 +53,33 @@ public sealed class Commodore64
     /// <summary>The video chip.</summary>
     public VicII Vic { get; }
 
+    /// <summary>
+    /// The first CIA, at $DC00. Its ports go to the keyboard and joysticks,
+    /// and its interrupt line goes to the CPU's IRQ.
+    /// </summary>
+    public Cia Cia1 { get; } = new();
+
+    /// <summary>
+    /// The second CIA, at $DD00. Its ports go to the serial bus and the user
+    /// port and choose the video chip's window on memory, and its interrupt
+    /// line goes to the CPU's NMI.
+    /// </summary>
+    public Cia Cia2 { get; } = new();
+
     /// <summary>How many clock cycles the machine has run since it was created.</summary>
     public long Cycles { get; private set; }
 
     /// <summary>
     /// Presses the reset button. The CPU restarts from the reset vector and
-    /// the ROMs are switched back in. RAM keeps its contents, and so does the
-    /// video chip, which has no reset line of its own.
+    /// the ROMs are switched back in, and both CIAs are reset. RAM keeps its
+    /// contents, and so does the video chip, which has no reset line of its
+    /// own.
     /// </summary>
     public void Reset()
     {
         Memory.Reset();
+        Cia1.Reset();
+        Cia2.Reset();
         Cpu.Reset();
     }
 
@@ -66,7 +89,22 @@ public sealed class Commodore64
         // The video chip owns the first half of every cycle and the CPU owns
         // the second, so the chip goes first and the CPU sees the result.
         Vic.Tick();
-        Cpu.IrqLine = Vic.IrqLine;
+        Cia1.Tick();
+        Cia2.Tick();
+
+        if (--_cyclesToMainsCycle == 0)
+        {
+            _cyclesToMainsCycle = CyclesPerMainsCycle;
+            Cia1.TickTimeOfDay();
+            Cia2.TickTimeOfDay();
+        }
+
+        UpdateSerialBus();
+
+        // The video chip and the first CIA share the IRQ line. Either one
+        // can pull it. The second CIA has NMI to itself for now.
+        Cpu.IrqLine = Vic.IrqLine || Cia1.InterruptLine;
+        Cpu.NmiLine = Cia2.InterruptLine;
         Cpu.Tick();
         Cycles++;
     }
@@ -88,6 +126,19 @@ public sealed class Commodore64
             Tick();
         }
         while (Vic.FrameCount == frame);
+    }
+
+    // The serial bus has a clock line and a data line, and any device can
+    // pull either one low. The C64 drives them from port A of the second CIA
+    // through inverters, so a 1 on bit 4 or 5 pulls the line low, and it
+    // reads the lines back, not inverted, on bits 6 and 7. With nothing else
+    // on the bus, what it reads is just its own doing.
+    private void UpdateSerialBus()
+    {
+        var driven = Cia2.PortAOutput;
+        var clockLine = (driven & 0x10) == 0;
+        var dataLine = (driven & 0x20) == 0;
+        Cia2.PortAInput = (byte)(0x3F | (clockLine ? 0x40 : 0x00) | (dataLine ? 0x80 : 0x00));
     }
 
     /// <summary>Runs the machine for a number of clock cycles.</summary>

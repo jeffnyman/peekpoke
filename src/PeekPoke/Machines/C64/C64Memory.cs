@@ -25,8 +25,8 @@ namespace PeekPoke.Machines.C64;
 /// </para>
 /// <para>
 /// This covers a machine with no cartridge plugged in. In the I/O area, the
-/// video chip and color RAM are here so far. The other chips read back as
-/// nothing in particular until they exist.
+/// video chip, color RAM, and the two CIAs are here so far. The sound chip
+/// reads back as nothing in particular until it exists.
 /// </para>
 /// </remarks>
 public sealed class C64Memory : IBus, IVicMemory
@@ -39,6 +39,8 @@ public sealed class C64Memory : IBus, IVicMemory
     private readonly byte[] _kernal;
     private readonly byte[] _character;
     private VicII? _vic;
+    private Cia? _cia1;
+    private Cia? _cia2;
 
     // The last byte that went across the data bus. An address with nothing
     // behind it doesn't read as any fixed value. It reads as whatever was
@@ -89,15 +91,22 @@ public sealed class C64Memory : IBus, IVicMemory
     /// <param name="address">A 14-bit address, from $0000 to $3FFF.</param>
     /// <returns>The byte the video chip sees there.</returns>
     /// <remarks>
-    /// The chip's 16K window can be moved to any quarter of memory, and the
-    /// character ROM only shows in two of the four positions. For now the
-    /// window is fixed at the bottom quarter, which is where it sits after
-    /// power-on. Moving it is done through a chip that isn't here yet.
+    /// The chip's 16K window can be moved to any quarter of memory. Two
+    /// pins on the second CIA's port A choose which, and they're inverted:
+    /// both high, which is how they sit after power-on, is the bottom
+    /// quarter. The character ROM only shows in the first and third
+    /// positions.
     /// </remarks>
     public byte ReadVideo(ushort address)
     {
         address &= 0x3FFF;
-        return address is >= 0x1000 and <= 0x1FFF ? _character[address - 0x1000] : _ram[address];
+        var bank = _cia2 is null ? 0 : ~_cia2.PortA & 0x03;
+        if (address is >= 0x1000 and <= 0x1FFF && (bank & 0x01) == 0)
+        {
+            return _character[address - 0x1000];
+        }
+
+        return _ram[(bank << 14) | address];
     }
 
     /// <inheritdoc />
@@ -138,10 +147,15 @@ public sealed class C64Memory : IBus, IVicMemory
         _ram[address] = value;
     }
 
-    // Puts the video chip's registers at $D000-$D3FF. The chip and the memory
-    // each need the other, so one of them has to be handed over after the
-    // fact, and it's this one.
-    internal void Attach(VicII vic) => _vic = vic;
+    // Puts the video chip's registers at $D000-$D3FF and the two CIAs at
+    // $DC00 and $DD00. The video chip and the memory each need the other, so
+    // one of them has to be handed over after the fact, and it's this one.
+    internal void Attach(VicII vic, Cia cia1, Cia cia2)
+    {
+        _vic = vic;
+        _cia1 = cia1;
+        _cia2 = cia2;
+    }
 
     private bool BasicVisible => Port.LoRam && Port.HiRam;
 
@@ -194,6 +208,16 @@ public sealed class C64Memory : IBus, IVicMemory
             return (byte)((_lastOnBus & 0xF0) | _colorRam[address - 0xD800]);
         }
 
+        if (address is >= 0xDC00 and <= 0xDCFF && _cia1 is not null)
+        {
+            return _cia1.Read(address);
+        }
+
+        if (address is >= 0xDD00 and <= 0xDDFF && _cia2 is not null)
+        {
+            return _cia2.Read(address);
+        }
+
         return _lastOnBus;
     }
 
@@ -208,6 +232,18 @@ public sealed class C64Memory : IBus, IVicMemory
         if (address is >= 0xD800 and <= 0xDBFF)
         {
             _colorRam[address - 0xD800] = (byte)(value & 0x0F);
+            return;
+        }
+
+        if (address is >= 0xDC00 and <= 0xDCFF)
+        {
+            _cia1?.Write(address, value);
+            return;
+        }
+
+        if (address is >= 0xDD00 and <= 0xDDFF)
+        {
+            _cia2?.Write(address, value);
         }
     }
 }
