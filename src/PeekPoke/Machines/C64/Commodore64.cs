@@ -16,8 +16,8 @@ namespace PeekPoke.Machines.C64;
 /// </para>
 /// <para>
 /// This is a PAL machine, and it's still being built. So far it has a CPU,
-/// memory, a video chip that can draw text, and the two CIAs with their
-/// timers. There's no sound and no keyboard yet.
+/// memory, a video chip that can draw text, the two CIAs with their timers,
+/// and a keyboard. There's no sound yet.
 /// </para>
 /// </remarks>
 public sealed class Commodore64
@@ -66,6 +66,9 @@ public sealed class Commodore64
     /// </summary>
     public Cia Cia2 { get; } = new();
 
+    /// <summary>The keyboard. Press and release keys here.</summary>
+    public C64Keyboard Keyboard { get; } = new();
+
     /// <summary>How many clock cycles the machine has run since it was created.</summary>
     public long Cycles { get; private set; }
 
@@ -100,11 +103,13 @@ public sealed class Commodore64
         }
 
         UpdateSerialBus();
+        (Cia1.PortAInput, Cia1.PortBInput) = Keyboard.Scan(Cia1.PortAOutput, Cia1.PortBOutput);
 
         // The video chip and the first CIA share the IRQ line. Either one
-        // can pull it. The second CIA has NMI to itself for now.
+        // can pull it. NMI is shared the same way, between the second CIA
+        // and the RESTORE key.
         Cpu.IrqLine = Vic.IrqLine || Cia1.InterruptLine;
-        Cpu.NmiLine = Cia2.InterruptLine;
+        Cpu.NmiLine = Cia2.InterruptLine || Keyboard.RestoreDown;
         Cpu.Tick();
         Cycles++;
     }
