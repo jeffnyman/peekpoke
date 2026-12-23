@@ -1,0 +1,265 @@
+using PeekPoke.Machines.C64;
+using PeekPoke.Media;
+
+namespace PeekPoke.Tests.Machines.C64;
+
+/// <summary>
+/// Checks the quick-load trap against a made-up KERNAL that has nothing in
+/// it but the three entry points, which is the point: the trap should need
+/// nothing else.
+/// </summary>
+public sealed class KernalLoadTrapTests
+{
+    private const ushort NameAddress = 0xC100;
+    private const ushort CallerAddress = 0x4000;
+
+    // Where the test program leaves its results.
+    private const int EndLow = 0x02;
+    private const int EndHigh = 0x03;
+    private const int KernalRan = 0x04;
+    private const int ResultA = 0x05;
+    private const int ResultFlags = 0x06;
+    private const int Finished = 0x07;
+
+    private static readonly PrgFile Program = new(0x6000, [0x11, 0x22, 0x33, 0x44]);
+
+    [Fact]
+    public void LoadWithANonzeroSecondaryAddressGoesWhereTheFileSays()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1);
+        c64.FileSource = new SingleFileSource(Program);
+
+        c64.Run(200);
+
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+        Assert.Equal([0x11, 0x22, 0x33, 0x44], c64.Memory.Ram.Slice(0x6000, 4).ToArray());
+        Assert.Equal(0, c64.Memory.Ram[KernalRan]);
+    }
+
+    [Fact]
+    public void LoadWithASecondaryAddressOfZeroGoesWhereTheCallerSays()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 0);
+        c64.FileSource = new SingleFileSource(Program);
+
+        c64.Run(200);
+
+        Assert.Equal([0x11, 0x22, 0x33, 0x44], c64.Memory.Ram.Slice(CallerAddress, 4).ToArray());
+        Assert.Equal(0x00, c64.Memory.Ram[0x6000]);
+    }
+
+    [Theory]
+    [InlineData(1, 0x6004)]
+    [InlineData(0, CallerAddress + 4)]
+    public void SuccessfulLoadReturnsCarryClearAndTheAddressPastTheEnd(byte secondaryAddress, int expectedEnd)
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress);
+        c64.FileSource = new SingleFileSource(Program);
+
+        c64.Run(200);
+
+        Assert.Equal(expectedEnd, c64.Memory.Ram[EndLow] | (c64.Memory.Ram[EndHigh] << 8));
+        Assert.Equal(0, c64.Memory.Ram[ResultFlags] & 0x01);
+    }
+
+    [Fact]
+    public void SourceIsAskedForTheNameTheProgramGave()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1, name: "GAME*");
+        var source = new RecordingSource(Program);
+        c64.FileSource = source;
+
+        c64.Run(200);
+
+        Assert.Equal(["GAME*"], source.Asked);
+    }
+
+    [Fact]
+    public void MissingFileReturnsCarrySetAndTheFileNotFoundError()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1);
+        c64.FileSource = new RecordingSource(null);
+
+        c64.Run(200);
+
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+        Assert.Equal(1, c64.Memory.Ram[ResultFlags] & 0x01);
+        Assert.Equal(4, c64.Memory.Ram[ResultA]);
+        Assert.Equal(0, c64.Memory.Ram[KernalRan]);
+    }
+
+    [Fact]
+    public void VerifyChangesNothingInMemory()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1, verify: true);
+        c64.FileSource = new SingleFileSource(Program);
+
+        c64.Run(200);
+
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+        Assert.Equal(0x00, c64.Memory.Ram[0x6000]);
+        Assert.Equal(0x6004, c64.Memory.Ram[EndLow] | (c64.Memory.Ram[EndHigh] << 8));
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(9)]
+    public void LoadFromAnotherDeviceIsLeftToTheKernal(byte device)
+    {
+        var c64 = MachineThatLoads(device, secondaryAddress: 1);
+        var source = new RecordingSource(Program);
+        c64.FileSource = source;
+
+        c64.Run(200);
+
+        Assert.Equal(1, c64.Memory.Ram[KernalRan]);
+        Assert.Empty(source.Asked);
+        Assert.Equal(0x00, c64.Memory.Ram[0x6000]);
+    }
+
+    [Fact]
+    public void WithNoSourceEveryLoadIsLeftToTheKernal()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1);
+
+        c64.Run(200);
+
+        Assert.Equal(1, c64.Memory.Ram[KernalRan]);
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+    }
+
+    [Fact]
+    public void ProgramRunningItsOwnCodeWhereTheKernalWasIsLeftAlone()
+    {
+        // Copies the fake KERNAL's top page into the RAM under it, switches
+        // the KERNAL out, and then makes the same calls. Now it's the
+        // program's own code at $FFD5, not the KERNAL's.
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1, switchKernalOut: true);
+        var source = new RecordingSource(Program);
+        c64.FileSource = source;
+
+        c64.Run(20_000);
+
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+        Assert.Equal(1, c64.Memory.Ram[KernalRan]);
+        Assert.Empty(source.Asked);
+    }
+
+    [Fact]
+    public void LongFileLoadsAllTheWayToItsEnd()
+    {
+        var big = new PrgFile(0x6000, Enumerable.Repeat((byte)0x5A, 0x2000).ToArray());
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1);
+        c64.FileSource = new SingleFileSource(big);
+
+        c64.Run(200);
+
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+        Assert.Equal(0x5A, c64.Memory.Ram[0x7FFF]);
+        Assert.Equal(0x8000, c64.Memory.Ram[EndLow] | (c64.Memory.Ram[EndHigh] << 8));
+    }
+
+    // Builds a machine whose "KERNAL" sets the device and name, calls LOAD,
+    // and writes down what came back. The entry points themselves do almost
+    // nothing: the first two just return, and LOAD leaves a mark to show it
+    // ran and then reports failure.
+    private static Commodore64 MachineThatLoads(
+        byte device,
+        byte secondaryAddress,
+        string name = "FILE",
+        bool verify = false,
+        bool switchKernalOut = false)
+    {
+        var kernal = new byte[C64RomSet.KernalSize];
+
+        byte[] calls =
+        [
+            0xA9, 0x01,                    // LDA #1        (file number)
+            0xA2, device,                  // LDX #device
+            0xA0, secondaryAddress,        // LDY #secondary
+            0x20, 0xBA, 0xFF,              // JSR SETLFS
+            0xA9, (byte)name.Length,       // LDA #length
+            0xA2, NameAddress & 0xFF,      // LDX #<name
+            0xA0, NameAddress >> 8,        // LDY #>name
+            0x20, 0xBD, 0xFF,              // JSR SETNAM
+            0xA9, (byte)(verify ? 1 : 0),  // LDA #0 or #1  (load or verify)
+            0xA2, CallerAddress & 0xFF,    // LDX #<address
+            0xA0, CallerAddress >> 8,      // LDY #>address
+            0x20, 0xD5, 0xFF,              // JSR LOAD
+            0x85, ResultA,                 // STA result
+            0x86, EndLow,                  // STX end
+            0x84, EndHigh,                 // STY end + 1
+            0x08,                          // PHP
+            0x68,                          // PLA
+            0x85, ResultFlags,             // STA flags
+            0xE6, Finished,                // INC finished
+            0x4C, 0x00, 0xF2,              // JMP $F200     (spin)
+        ];
+
+        byte[] copyKernalToRamAndSwitchItOut =
+        [
+            0xA2, 0x00,                    // LDX #0
+            0xBD, 0x00, 0xE0,              // LDA $E000,X   (this routine itself)
+            0x9D, 0x00, 0xE0,              // STA $E000,X
+            0xBD, 0x00, 0xF1,              // LDA $F100,X   (the LOAD stand-in)
+            0x9D, 0x00, 0xF1,              // STA $F100,X
+            0xBD, 0x00, 0xF2,              // LDA $F200,X   (the spin)
+            0x9D, 0x00, 0xF2,              // STA $F200,X
+            0xBD, 0x00, 0xFF,              // LDA $FF00,X   (the entry points)
+            0x9D, 0x00, 0xFF,              // STA $FF00,X
+            0xE8,                          // INX
+            0xD0, 0xE5,                    // BNE back to the first LDA
+            0xA9, 0x35,                    // LDA #$35
+            0x85, 0x01,                    // STA $01       (KERNAL out, I/O in)
+            0xA9, 0x07,                    // LDA #$07
+            0x85, 0x00,                    // STA $00       (and make it stick)
+            0x4C, 0x00, 0x50,              // JMP $5000     (the calls, in RAM)
+        ];
+
+        if (switchKernalOut)
+        {
+            copyKernalToRamAndSwitchItOut.CopyTo(kernal, 0x0000);
+        }
+        else
+        {
+            calls.CopyTo(kernal, 0x0000);
+        }
+
+        byte[] loadStandIn = [0xE6, KernalRan, 0x38, 0x60]; // INC mark, SEC, RTS
+        loadStandIn.CopyTo(kernal, 0x1100);
+        kernal[0x1200] = 0x4C;  // JMP $F200
+        kernal[0x1201] = 0x00;
+        kernal[0x1202] = 0xF2;
+        kernal[0x1FBA] = 0x60;  // SETLFS: RTS
+        kernal[0x1FBD] = 0x60;  // SETNAM: RTS
+        kernal[0x1FD5] = 0x4C;  // LOAD: JMP $F100
+        kernal[0x1FD6] = 0x00;
+        kernal[0x1FD7] = 0xF1;
+        kernal[0x1FFC] = 0x00;  // Reset vector: $E000
+        kernal[0x1FFD] = 0xE0;
+
+        var c64 = new Commodore64(new C64RomSet(
+            TestRoms.Filled(C64RomSet.BasicSize, TestRoms.BasicFill),
+            kernal,
+            TestRoms.Filled(C64RomSet.CharacterSize, TestRoms.CharacterFill)));
+
+        System.Text.Encoding.ASCII.GetBytes(name).CopyTo(c64.Memory.Ram[NameAddress..]);
+        if (switchKernalOut)
+        {
+            calls.CopyTo(c64.Memory.Ram[0x5000..]);
+        }
+
+        return c64;
+    }
+
+    private sealed class RecordingSource(PrgFile? file) : IFileSource
+    {
+        public List<string> Asked { get; } = [];
+
+        public PrgFile? Find(ReadOnlySpan<byte> name)
+        {
+            Asked.Add(System.Text.Encoding.ASCII.GetString(name));
+            return file;
+        }
+    }
+}

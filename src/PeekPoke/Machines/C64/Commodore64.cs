@@ -1,5 +1,6 @@
 using PeekPoke.Chips;
 using PeekPoke.Cpu;
+using PeekPoke.Media;
 
 namespace PeekPoke.Machines.C64;
 
@@ -27,6 +28,8 @@ public sealed class Commodore64
     // about every 19,705 clock cycles.
     private const int CyclesPerMainsCycle = 19_705;
 
+    private readonly KernalLoadTrap _loadTrap;
+
     private int _cyclesToMainsCycle = CyclesPerMainsCycle;
 
     /// <summary>
@@ -41,6 +44,7 @@ public sealed class Commodore64
         Vic = new VicII(Memory);
         Memory.Attach(Vic, Cia1, Cia2);
         Cpu = new Mos6502(Memory);
+        _loadTrap = new KernalLoadTrap(Cpu, Memory);
         Reset();
     }
 
@@ -68,6 +72,31 @@ public sealed class Commodore64
 
     /// <summary>The keyboard. Press and release keys here.</summary>
     public C64Keyboard Keyboard { get; } = new();
+
+    /// <summary>
+    /// Where files come from when a program loads from device 8, the usual
+    /// disk drive. Leave it <see langword="null"/> and loading is left to
+    /// the KERNAL, which will find no drive there.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// With a source set, typing <c>LOAD"NAME",8</c> gets the file at once.
+    /// There's no drive being emulated and no time passes: the machine
+    /// catches the call to the KERNAL's LOAD routine and fills memory
+    /// itself. That's fine for most programs. It won't do for ones that
+    /// talk to the drive on their own, such as anything with a fast loader.
+    /// </para>
+    /// <para>
+    /// Only the KERNAL's published entry points are involved, so this works
+    /// with any KERNAL that keeps to them. It stands aside whenever the
+    /// KERNAL ROM is switched out.
+    /// </para>
+    /// </remarks>
+    public IFileSource? FileSource
+    {
+        get => _loadTrap.Source;
+        set => _loadTrap.Source = value;
+    }
 
     /// <summary>How many clock cycles the machine has run since it was created.</summary>
     public long Cycles { get; private set; }
@@ -110,6 +139,7 @@ public sealed class Commodore64
         // and the RESTORE key.
         Cpu.IrqLine = Vic.IrqLine || Cia1.InterruptLine;
         Cpu.NmiLine = Cia2.InterruptLine || Keyboard.RestoreDown;
+        _loadTrap.Check();
         Cpu.Tick();
         Cycles++;
     }
