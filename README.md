@@ -2,7 +2,7 @@
 
 PeekPoke is a Commodore 64 emulator written in C#, with the Commodore 128 on the list for later. The plan is to ship the core as a NuGet package, so you can drop a C64 into your own .NET project and drive it however you like.
 
-Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, too. But there's no sound and no keyboard yet, and nothing here puts the picture in a window, so for now it's a C64 you can run but can't sit down at.
+Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, too, and the timer chips are in, so the cursor blinks. But there's no sound and no keyboard yet, and nothing here puts the picture in a window, so for now it's a C64 you can run but can't sit down at.
 
 ## What I'm going for
 
