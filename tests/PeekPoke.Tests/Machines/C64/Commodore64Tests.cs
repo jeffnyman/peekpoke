@@ -229,6 +229,62 @@ public sealed class Commodore64Tests
     }
 
     [Fact]
+    public void ProgramCanScanTheKeyboardThroughTheFirstCia()
+    {
+        // Pulls the port A wire for the A key low and stores what comes
+        // back on port B, over and over.
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            0xA9, 0xFF,        // LDA #$FF
+            0x8D, 0x02, 0xDC,  // STA $DC02   (port A: all outputs)
+            0xA9, 0xFD,        // LDA #$FD
+            0x8D, 0x00, 0xDC,  // STA $DC00   (wire 1 low)
+            0xAD, 0x01, 0xDC,  // LDA $DC01
+            0x85, 0x02,        // STA $02
+            0x4C, 0x0A, 0xE0)); // JMP back to the LDA $DC01
+
+        c64.Run(100);
+
+        Assert.Equal(0xFF, c64.Memory.Ram[0x0002]);
+
+        c64.Keyboard.Press(C64Key.A);
+        c64.Run(100);
+
+        Assert.Equal(0xFB, c64.Memory.Ram[0x0002]);
+
+        c64.Keyboard.Release(C64Key.A);
+        c64.Run(100);
+
+        Assert.Equal(0xFF, c64.Memory.Ram[0x0002]);
+    }
+
+    [Fact]
+    public void RestoreKeyReachesTheCpuAsNmiOncePerPress()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            [0x4C, 0x00, 0xE0],  // JMP *
+            irqHandler: [],
+            nmiHandler:
+            [
+                0xE6, 0x02,      // INC $02
+                0x40,            // RTI
+            ]));
+        c64.Run(100);
+
+        c64.Keyboard.Press(C64Key.Restore);
+        c64.Run(1000);
+
+        // Held down is still just the one interrupt.
+        Assert.Equal(1, c64.Memory.Ram[0x0002]);
+
+        c64.Keyboard.Release(C64Key.Restore);
+        c64.Run(100);
+        c64.Keyboard.Press(C64Key.Restore);
+        c64.Run(100);
+
+        Assert.Equal(2, c64.Memory.Ram[0x0002]);
+    }
+
+    [Fact]
     public void TimeOfDayClocksRunOffFiftyHertzMains()
     {
         var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
