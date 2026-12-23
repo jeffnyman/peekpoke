@@ -15,6 +15,10 @@ internal static class Screen
 
     private const int Start = 0x0400;
 
+    // A reversed space, which is what a blank looks like while the blinking
+    // cursor is sitting on it. It reads as the blank it is.
+    private const byte CursorOverBlank = 160;
+
     /// <summary>
     /// Returns one row of the screen as text, with trailing spaces removed.
     /// Only the characters that show up in ordinary uppercase text are
@@ -49,6 +53,7 @@ internal static class Screen
         0 => '@',
         >= 1 and <= 26 => (char)('A' + code - 1),
         >= 32 and <= 63 => (char)code,
+        CursorOverBlank => ' ',
         _ => '?',
     };
 }
