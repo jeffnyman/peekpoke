@@ -6,7 +6,10 @@ namespace PeekPoke.Tests;
 /// </summary>
 internal static class TestData
 {
-    private static readonly string Root = Path.Combine(FindRepositoryRoot(), "testdata");
+    /// <summary>The directory that holds the solution file.</summary>
+    public static string RepositoryRoot { get; } = FindRepositoryRoot();
+
+    private static readonly string Root = Path.Combine(RepositoryRoot, "testdata");
 
     /// <summary>
     /// Returns the full path of a test data file. If the file isn't there,
