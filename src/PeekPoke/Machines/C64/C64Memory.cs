@@ -1,3 +1,4 @@
+using PeekPoke.Chips;
 using PeekPoke.Cpu;
 
 namespace PeekPoke.Machines.C64;
@@ -23,9 +24,9 @@ namespace PeekPoke.Machines.C64;
 /// programs copy a ROM into RAM and then switch the ROM out.
 /// </para>
 /// <para>
-/// This covers a machine with no cartridge plugged in. In the I/O area, only
-/// color RAM is here so far. The other chips read back as nothing in
-/// particular until they exist.
+/// This covers a machine with no cartridge plugged in. In the I/O area, the
+/// video chip and color RAM are here so far. The other chips read back as
+/// nothing in particular until they exist.
 /// </para>
 /// </remarks>
 public sealed class C64Memory : IBus
@@ -37,13 +38,17 @@ public sealed class C64Memory : IBus
     private readonly byte[] _basic;
     private readonly byte[] _kernal;
     private readonly byte[] _character;
+    private readonly VicII? _vic;
 
     // The last byte that went across the data bus. An address with nothing
     // behind it doesn't read as any fixed value. It reads as whatever was
     // left on the bus.
     private byte _lastOnBus;
 
-    /// <summary>Creates the memory for a machine with the given ROMs.</summary>
+    /// <summary>
+    /// Creates the memory for a machine with the given ROMs and no chips in
+    /// the I/O area.
+    /// </summary>
     /// <param name="roms">The ROM images to map in.</param>
     public C64Memory(C64RomSet roms)
     {
@@ -51,6 +56,18 @@ public sealed class C64Memory : IBus
         _basic = roms.Basic.ToArray();
         _kernal = roms.Kernal.ToArray();
         _character = roms.Character.ToArray();
+    }
+
+    /// <summary>
+    /// Creates the memory for a machine with the given ROMs and video chip.
+    /// </summary>
+    /// <param name="roms">The ROM images to map in.</param>
+    /// <param name="vic">The video chip, which appears at $D000-$D3FF.</param>
+    public C64Memory(C64RomSet roms, VicII vic)
+        : this(roms)
+    {
+        ArgumentNullException.ThrowIfNull(vic);
+        _vic = vic;
     }
 
     /// <summary>The processor port at $0000 and $0001.</summary>
@@ -153,6 +170,11 @@ public sealed class C64Memory : IBus
 
     private byte ReadIo(ushort address)
     {
+        if (address <= 0xD3FF && _vic is not null)
+        {
+            return _vic.Read(address);
+        }
+
         // Color RAM is only four bits wide. The top half of the byte isn't
         // driven by anything, so it comes back as whatever was on the bus.
         if (address is >= 0xD800 and <= 0xDBFF)
@@ -165,6 +187,12 @@ public sealed class C64Memory : IBus
 
     private void WriteIo(ushort address, byte value)
     {
+        if (address <= 0xD3FF)
+        {
+            _vic?.Write(address, value);
+            return;
+        }
+
         if (address is >= 0xD800 and <= 0xDBFF)
         {
             _colorRam[address - 0xD800] = (byte)(value & 0x0F);

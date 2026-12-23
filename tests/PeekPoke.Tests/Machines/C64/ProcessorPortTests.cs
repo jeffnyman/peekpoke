@@ -59,6 +59,17 @@ public sealed class ProcessorPortTests
         Assert.Equal(0x37, port.Data);
     }
 
+    // What the KERNAL actually writes to $01 is $E7, with the top two bits
+    // set. Those bits aren't connected and are left as inputs, so they read
+    // back as zero, and the value a program sees is the familiar $37.
+    [Fact]
+    public void UnconnectedBitsReadAsZeroWhenTheyAreInputs()
+    {
+        var port = new ProcessorPort { Direction = 0x2F, Latch = 0xE7 };
+
+        Assert.Equal(0x37, port.Data);
+    }
+
     [Fact]
     public void CassetteSenseReadsHighWithNoButtonPressed()
     {

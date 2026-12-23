@@ -25,9 +25,6 @@ public sealed class ProcessorPort
     // on the deck is pressed.
     private const byte PulledHigh = 0b0001_0111;
 
-    // The 6510 only brings six of the eight bits out to pins.
-    private const byte Floating = 0b1100_0000;
-
     /// <summary>
     /// The data direction register, at $0000. A set bit makes that line an
     /// output; a clear bit makes it an input.
@@ -45,11 +42,12 @@ public sealed class ProcessorPort
     /// and the state of the pin for lines that are inputs.
     /// </summary>
     /// <remarks>
-    /// Bits 6 and 7 aren't connected to anything on a 6510. On a real chip,
-    /// when they're inputs they hold their last value for a while and then
-    /// fade to zero. Here they simply read back the latch.
+    /// Bits 6 and 7 aren't connected to anything on a 6510. As inputs they
+    /// read as zero here. On a real chip, a bit that has just been switched
+    /// from output to input holds its old value for a moment before fading
+    /// to zero. That brief hold isn't modeled.
     /// </remarks>
-    public byte Data => (byte)((Latch & (Direction | Floating)) | (PulledHigh & ~Direction));
+    public byte Data => (byte)((Latch & Direction) | (PulledHigh & ~Direction));
 
     /// <summary>
     /// The LORAM line. When low, the BASIC ROM is switched out.

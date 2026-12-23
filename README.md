@@ -2,7 +2,7 @@
 
 PeekPoke is a Commodore 64 emulator written in C#, with the Commodore 128 on the list for later. The plan is to ship the core as a NuGet package, so you can drop a C64 into your own .NET project and drive it however you like.
 
-Fair warning: this is the very beginning. Right now the repo is scaffolding and intent. There's nothing to run yet.
+Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. But there's no picture, no sound, and no keyboard yet, so that prompt only exists in the machine's memory for now.
 
 ## What I'm going for
 
@@ -34,6 +34,8 @@ A good chunk of the test suite leans on third-party test data, and that data is 
 That drops everything into `testdata/`, which git ignores. If you skip this step, the tests that need the data are reported as skipped rather than failed. CI doesn't get that courtesy: there, missing data is a failure.
 
 The CPU test data comes from the [SingleStepTests](https://github.com/SingleStepTests/65x02) project.
+
+A few tests boot the machine with the original Commodore ROMs. Those aren't in the repo either, for a different reason: they're under copyright. If you have the BASIC, KERNAL, and character ROM images, drop them into a `roms/` directory at the top of the repo, which git also ignores, or point the `PEEKPOKE_ROMS` environment variable at wherever you keep them. Without them, those tests are skipped. CI never has them, so those tests only ever run on a developer's machine.
 
 ## License
 
