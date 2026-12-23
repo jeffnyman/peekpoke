@@ -104,6 +104,55 @@ public sealed class LoadingTests
         RunUntil(c64, () => OnScreen(c64, "?DEVICE NOT PRESENT  ERROR"));
     }
 
+    [Fact]
+    public void DiskDirectoryCanBeLoadedAndListed()
+    {
+        var c64 = Booted();
+        c64.FileSource = TestDisk();
+
+        Typist.Type(c64, "LOAD\"$\",8\n");
+        RunUntil(c64, () => LastPromptRow(c64) > 5);
+        Typist.Type(c64, "LIST\n");
+        RunUntil(c64, () => OnScreen(c64, "662 BLOCKS FREE."));
+
+        Assert.Contains("1    \"HELLO\"            PRG", Screen.AllRows(c64.Memory));
+        Assert.Contains("1    \"BORDER\"           PRG", Screen.AllRows(c64.Memory));
+    }
+
+    [Fact]
+    public void ProgramCanBeLoadedFromADiskByNameAndRun()
+    {
+        var c64 = Booted();
+        c64.FileSource = TestDisk();
+
+        Typist.Type(c64, "LOAD\"HEL*\",8\n");
+        RunUntil(c64, () => LastPromptRow(c64) > 5);
+        Typist.Type(c64, "RUN\n");
+
+        RunUntil(c64, () => OnScreen(c64, "LOADED"));
+    }
+
+    [Fact]
+    public void SecondFileOnADiskLoadsToItsOwnAddress()
+    {
+        var c64 = Booted();
+        c64.FileSource = TestDisk();
+
+        Typist.Type(c64, "LOAD\"BORDER\",8,1\n");
+        RunUntil(c64, () => LastPromptRow(c64) > 5);
+
+        Assert.Equal(MachineCode.Data.ToArray(), c64.Memory.Ram.Slice(0xC000, MachineCode.Data.Length).ToArray());
+    }
+
+    private static D64Image TestDisk() =>
+        D64Image.Parse(new Media.D64Builder()
+            .WithFile("HELLO", ToBytes(BasicProgram))
+            .WithFile("BORDER", ToBytes(MachineCode))
+            .Build());
+
+    private static byte[] ToBytes(PrgFile file) =>
+        [(byte)file.LoadAddress, (byte)(file.LoadAddress >> 8), .. file.Data];
+
     private static bool OnScreen(Commodore64 c64, string text) =>
         Screen.AllRows(c64.Memory).Contains(text);
 
