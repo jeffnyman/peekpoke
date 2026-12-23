@@ -5,11 +5,11 @@ namespace PeekPoke.Chips;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is a first cut, and an honest name for it would be "the parts of the
-/// VIC-II a machine needs in order to boot." It keeps the raster beam moving,
-/// holds the registers, and raises the raster interrupt. It doesn't draw
-/// anything yet, and it doesn't steal cycles from the CPU the way the real
-/// chip does.
+/// This is still an early version. It keeps the raster beam moving, raises
+/// the raster interrupt, and draws standard text mode with its borders, eight
+/// pixels per cycle, fetching from memory on the same cycles the real chip
+/// does. It doesn't know the other graphics modes or sprites yet, and it
+/// doesn't steal cycles from the CPU the way the real chip does.
 /// </para>
 /// <para>
 /// One thing that's easy to miss: the real chip has no reset pin. Its
@@ -24,6 +24,42 @@ public sealed class VicII
 
     /// <summary>How many raster lines make up one PAL frame.</summary>
     public const int LinesPerFrame = 312;
+
+    /// <summary>The width of <see cref="Frame"/> in pixels.</summary>
+    public const int FrameWidth = 384;
+
+    /// <summary>The height of <see cref="Frame"/> in pixels.</summary>
+    public const int FrameHeight = 272;
+
+    /// <summary>
+    /// The column of <see cref="Frame"/> where the 320-pixel display window
+    /// starts when the screen is at its full 40-column width.
+    /// </summary>
+    public const int DisplayLeft = 32;
+
+    /// <summary>
+    /// The row of <see cref="Frame"/> where the 200-line display window
+    /// starts when the screen is at its full 25-row height.
+    /// </summary>
+    public const int DisplayTop = 35;
+
+    // The frame buffer is a crop of the full raster: it leaves out the
+    // blanking intervals and the outermost part of the border, which is what
+    // a monitor does too. These are where the crop starts, as a raster line
+    // and as an X coordinate in the chip's own numbering.
+    private const int FirstFrameLine = 16;
+    private const int FirstFrameX = PixelsPerLine - 8;
+    private const int PixelsPerLine = CyclesPerLine * 8;
+
+    // The chip's X coordinate at the start of each cycle. The display window
+    // begins at X = 24, and that's lined up here with the start of cycle 17.
+    // The true alignment inside a cycle is a few pixels finer than that, and
+    // gets pinned down when the chip is made cycle-exact.
+    private const int FirstDisplayX = 24;
+    private const int FirstDisplayCycle = 17;
+
+    private const int FirstBadLine = 0x30;
+    private const int LastBadLine = 0xF7;
 
     private const int RegisterCount = 0x40;
     private const int FirstUnusedRegister = 0x2F;
@@ -44,15 +80,54 @@ public sealed class VicII
     private const byte InterruptSources = 0x0F;
 
     private readonly byte[] _registers = new byte[RegisterCount];
+    private readonly byte[] _frame = new byte[FrameWidth * FrameHeight];
+    private readonly IVicMemory _memory;
+
+    // One text row's worth of character codes and colors. The chip fetches
+    // these once, on the first raster line of each row, and then reuses them
+    // for the seven lines that follow.
+    private readonly byte[] _rowCharacters = new byte[64];
+    private readonly byte[] _rowColors = new byte[64];
 
     // Start one step before the top-left corner, so the first tick lands
     // exactly on cycle zero of line zero.
-    private int _line = LinesPerFrame - 1;
-    private int _cycle = CyclesPerLine - 1;
+    private int _line;
+    private int _cycle = -1;
 
     private int _rasterCompare;
     private byte _interruptLatch;
     private byte _interruptEnable;
+
+    // The counters that walk the chip through screen memory. Their names
+    // come from the chip's own documentation: VC is the position in the
+    // video matrix, VCBASE is where the current text row started, RC is the
+    // line within the row, and VMLI is the column within the row buffer.
+    private int _vc;
+    private int _vcBase;
+    private int _rc;
+    private int _vmli;
+    private bool _displayState;
+    private bool _badLinesEnabled;
+
+    // The pixel pipeline: eight bits of character data on their way out, the
+    // color they'll be drawn in, and the next eight bits waiting behind them.
+    private byte _shifter;
+    private byte _shifterColor;
+    private byte _pendingData;
+    private byte _pendingColor;
+    private bool _pending;
+
+    // The two flip-flops that decide where the border is drawn.
+    private bool _mainBorder = true;
+    private bool _verticalBorder = true;
+
+    /// <summary>Creates a video chip that reads from the given memory.</summary>
+    /// <param name="memory">Memory as the chip sees it.</param>
+    public VicII(IVicMemory memory)
+    {
+        ArgumentNullException.ThrowIfNull(memory);
+        _memory = memory;
+    }
 
     /// <summary>The raster line the beam is on, from 0 to 311.</summary>
     public int RasterLine => _line;
@@ -69,6 +144,37 @@ public sealed class VicII
     /// </summary>
     public bool IrqLine => (_interruptLatch & _interruptEnable & InterruptSources) != 0;
 
+    /// <summary>
+    /// The picture, as one color number (0 to 15) per pixel, in rows from
+    /// the top, <see cref="FrameWidth"/> by <see cref="FrameHeight"/>.
+    /// </summary>
+    /// <remarks>
+    /// The chip draws into this continuously as the beam moves, so the
+    /// picture is only whole at the moment a frame ends. The colors are the
+    /// chip's sixteen color numbers, not RGB. Turning those into something a
+    /// display can show is the host's job.
+    /// </remarks>
+    public ReadOnlySpan<byte> Frame => _frame;
+
+    /// <summary>How many complete frames the chip has drawn.</summary>
+    public long FrameCount { get; private set; }
+
+    private bool DisplayEnabled => (_registers[ControlRegister1] & 0x10) != 0;
+
+    private bool TwentyFiveRows => (_registers[ControlRegister1] & 0x08) != 0;
+
+    private bool FortyColumns => (_registers[ControlRegister2] & 0x08) != 0;
+
+    private int YScroll => _registers[ControlRegister1] & 0x07;
+
+    private int XScroll => _registers[ControlRegister2] & 0x07;
+
+    // A "bad line" is a raster line on which the chip has to fetch a fresh
+    // row of character codes. It's the first line of each text row, and
+    // where exactly that falls depends on the vertical scroll.
+    private bool BadLine =>
+        _badLinesEnabled && _line >= FirstBadLine && _line <= LastBadLine && (_line & 0x07) == YScroll;
+
     /// <summary>Advances the chip by one CPU cycle.</summary>
     public void Tick()
     {
@@ -78,6 +184,7 @@ public sealed class VicII
             if (++_line == LinesPerFrame)
             {
                 _line = 0;
+                FrameCount++;
             }
         }
 
@@ -86,6 +193,194 @@ public sealed class VicII
         if (_cycle == (_line == 0 ? 1 : 0) && _line == _rasterCompare)
         {
             _interruptLatch |= RasterInterrupt;
+        }
+
+        // The chip's documentation numbers the cycles of a line from 1, and
+        // everything below follows it.
+        var cycle = _cycle + 1;
+
+        if (_line == 0 && cycle == 1)
+        {
+            _vcBase = 0;
+            _badLinesEnabled = false;
+        }
+
+        // Whether the display is switched on is decided once per frame, by
+        // whether it was on at any point during line $30.
+        if (_line == FirstBadLine && DisplayEnabled)
+        {
+            _badLinesEnabled = true;
+        }
+
+        var badLine = BadLine;
+        if (badLine)
+        {
+            _displayState = true;
+        }
+
+        if (cycle == 14)
+        {
+            _vc = _vcBase;
+            _vmli = 0;
+            if (badLine)
+            {
+                _rc = 0;
+            }
+        }
+
+        if (cycle == 58)
+        {
+            // After the eighth line of a text row, the row is finished and
+            // the next one starts where this one left off.
+            if (_rc == 7)
+            {
+                _displayState = badLine;
+                _vcBase = _vc;
+            }
+
+            if (_displayState)
+            {
+                _rc = (_rc + 1) & 0x07;
+            }
+        }
+
+        DrawEightPixels(cycle);
+
+        if (cycle is >= 16 and <= 55)
+        {
+            FetchGraphics();
+        }
+
+        if (cycle is >= 15 and <= 54 && badLine)
+        {
+            _rowCharacters[_vmli] = _memory.ReadVideo((ushort)(VideoMatrixBase | _vc));
+            _rowColors[_vmli] = (byte)(_memory.ReadColor((ushort)_vc) & 0x0F);
+        }
+
+        if (cycle == CyclesPerLine)
+        {
+            UpdateVerticalBorder();
+        }
+    }
+
+    private int VideoMatrixBase => (_registers[MemoryPointers] & 0xF0) << 6;
+
+    private int CharacterBase => (_registers[MemoryPointers] & 0x0E) << 10;
+
+    // Fetches the eight pixels for the next character cell. In the display
+    // state that's one row of a character's shape. Outside it (above and
+    // below the text, for instance) the chip idles, reading from the very
+    // top of its window and drawing whatever it finds there in black.
+    private void FetchGraphics()
+    {
+        if (_displayState)
+        {
+            var character = _rowCharacters[_vmli];
+            _pendingData = _memory.ReadVideo((ushort)(CharacterBase | (character << 3) | _rc));
+            _pendingColor = _rowColors[_vmli];
+            _vc = (_vc + 1) & 0x3FF;
+            _vmli = (_vmli + 1) & 0x3F;
+        }
+        else
+        {
+            _pendingData = _memory.ReadVideo(0x3FFF);
+            _pendingColor = 0;
+        }
+
+        _pending = true;
+    }
+
+    private void DrawEightPixels(int cycle)
+    {
+        var x = (FirstDisplayX + ((cycle - FirstDisplayCycle) * 8) + PixelsPerLine) % PixelsPerLine;
+        var row = _line - FirstFrameLine;
+        var rowVisible = row is >= 0 and < FrameHeight;
+
+        var left = FortyColumns ? 24 : 31;
+        var right = FortyColumns ? 344 : 335;
+        var top = TwentyFiveRows ? 51 : 55;
+        var bottom = TwentyFiveRows ? 251 : 247;
+        var xScroll = XScroll;
+
+        for (var pixel = 0; pixel < 8; pixel++, x = (x + 1) % PixelsPerLine)
+        {
+            // The horizontal scroll works by delaying the moment the next
+            // eight pixels are loaded into the shifter.
+            if (_pending && pixel == xScroll)
+            {
+                _shifter = _pendingData;
+                _shifterColor = _pendingColor;
+                _pending = false;
+            }
+
+            if (x == right)
+            {
+                _mainBorder = true;
+            }
+
+            if (x == left)
+            {
+                if (_line == bottom)
+                {
+                    _verticalBorder = true;
+                }
+                else if (_line == top && DisplayEnabled)
+                {
+                    _verticalBorder = false;
+                }
+
+                if (!_verticalBorder)
+                {
+                    _mainBorder = false;
+                }
+            }
+
+            var foreground = (_shifter & 0x80) != 0;
+            _shifter <<= 1;
+
+            if (!rowVisible)
+            {
+                continue;
+            }
+
+            var column = (x - FirstFrameX + PixelsPerLine) % PixelsPerLine;
+            if (column >= FrameWidth)
+            {
+                continue;
+            }
+
+            byte color;
+            if (_mainBorder)
+            {
+                color = _registers[FirstColorRegister];
+            }
+            else if (foreground && !_verticalBorder)
+            {
+                color = _shifterColor;
+            }
+            else
+            {
+                color = _registers[FirstColorRegister + 1];
+            }
+
+            _frame[(row * FrameWidth) + column] = color;
+        }
+    }
+
+    // The top and bottom borders are switched at the end of a line, so that
+    // they always cover whole lines.
+    private void UpdateVerticalBorder()
+    {
+        var top = TwentyFiveRows ? 51 : 55;
+        var bottom = TwentyFiveRows ? 251 : 247;
+
+        if (_line == bottom)
+        {
+            _verticalBorder = true;
+        }
+        else if (_line == top && DisplayEnabled)
+        {
+            _verticalBorder = false;
         }
     }
 

@@ -16,8 +16,8 @@ namespace PeekPoke.Machines.C64;
 /// </para>
 /// <para>
 /// This is a PAL machine, and it's still being built. So far it has a CPU,
-/// memory, and enough of a video chip to boot. There's no picture, no sound,
-/// and no keyboard yet.
+/// memory, and a video chip that can draw text. There's no sound and no
+/// keyboard yet.
 /// </para>
 /// </remarks>
 public sealed class Commodore64
@@ -30,8 +30,9 @@ public sealed class Commodore64
     public Commodore64(C64RomSet roms)
     {
         ArgumentNullException.ThrowIfNull(roms);
-        Vic = new VicII();
-        Memory = new C64Memory(roms, Vic);
+        Memory = new C64Memory(roms);
+        Vic = new VicII(Memory);
+        Memory.Attach(Vic);
         Cpu = new Mos6502(Memory);
         Reset();
     }
@@ -68,6 +69,25 @@ public sealed class Commodore64
         Cpu.IrqLine = Vic.IrqLine;
         Cpu.Tick();
         Cycles++;
+    }
+
+    /// <summary>
+    /// Runs the machine until the video chip finishes the frame it's
+    /// drawing, which leaves a complete picture in its frame buffer.
+    /// </summary>
+    /// <remarks>
+    /// A PAL frame is 19,656 cycles, so that's how many this runs when it's
+    /// called at a frame boundary. Called partway through a frame, it runs
+    /// only what's left of it.
+    /// </remarks>
+    public void RunFrame()
+    {
+        var frame = Vic.FrameCount;
+        do
+        {
+            Tick();
+        }
+        while (Vic.FrameCount == frame);
     }
 
     /// <summary>Runs the machine for a number of clock cycles.</summary>

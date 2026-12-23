@@ -7,7 +7,7 @@ public sealed class VicIITests
     [Fact]
     public void FirstTickLandsAtTheTopLeftOfTheFrame()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
 
         vic.Tick();
 
@@ -18,7 +18,7 @@ public sealed class VicIITests
     [Fact]
     public void RasterLineIsSixtyThreeCyclesLong()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Tick();
 
         Run(vic, 62);
@@ -35,7 +35,7 @@ public sealed class VicIITests
     [Fact]
     public void FrameIsThreeHundredTwelveLinesLong()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Tick();
 
         Run(vic, (311 * 63) + 62);
@@ -56,7 +56,7 @@ public sealed class VicIITests
     [InlineData(311, 0x37, 0x80)]
     public void RasterPositionReadsBackAcrossTwoRegisters(int line, byte low, byte highBit)
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         RunToLine(vic, line);
 
         Assert.Equal(low, vic.Read(0xD012));
@@ -66,7 +66,7 @@ public sealed class VicIITests
     [Fact]
     public void WritingTheRasterRegisterDoesNotMoveTheBeam()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         RunToLine(vic, 10);
 
         vic.Write(0xD012, 200);
@@ -78,7 +78,7 @@ public sealed class VicIITests
     [Fact]
     public void RasterInterruptFiresOnTheComparedLineWhenEnabled()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Tick();
         vic.Write(0xD019, 0x0F);
         vic.Write(0xD012, 100);
@@ -99,7 +99,7 @@ public sealed class VicIITests
     [Fact]
     public void RasterInterruptOnLineZeroArrivesOneCycleLate()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Write(0xD01A, 0x01);
         RunToLine(vic, 311);
         vic.Write(0xD019, 0x0F);
@@ -118,7 +118,7 @@ public sealed class VicIITests
     [Fact]
     public void RasterInterruptUsesTheNinthBitFromControlRegisterOne()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Tick();
         vic.Write(0xD019, 0x0F);
         vic.Write(0xD012, 0x2C);
@@ -137,7 +137,7 @@ public sealed class VicIITests
     [Fact]
     public void RasterConditionIsLatchedEvenWhenItsInterruptIsDisabled()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Tick();
         vic.Write(0xD019, 0x0F);
         vic.Write(0xD012, 50);
@@ -151,7 +151,7 @@ public sealed class VicIITests
     [Fact]
     public void InterruptIsAcknowledgedByWritingAOneToItsBit()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Tick();
         vic.Write(0xD012, 50);
         vic.Write(0xD01A, 0x01);
@@ -170,7 +170,7 @@ public sealed class VicIITests
     [Fact]
     public void MovingTheCompareOntoTheCurrentLineFiresRightAway()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
         vic.Tick();
         vic.Write(0xD012, 200);
         vic.Write(0xD01A, 0x01);
@@ -193,7 +193,7 @@ public sealed class VicIITests
     [InlineData(0xD02E, 0xF0)]
     public void UnconnectedRegisterBitsReadAsOnes(ushort address, byte unconnected)
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
 
         vic.Write(address, 0x00);
 
@@ -203,7 +203,7 @@ public sealed class VicIITests
     [Fact]
     public void RegistersPastTheLastRealOneReadAsAllOnes()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
 
         for (ushort address = 0xD02F; address <= 0xD03F; address++)
         {
@@ -216,7 +216,7 @@ public sealed class VicIITests
     [Fact]
     public void ColorRegistersKeepFourBits()
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
 
         vic.Write(0xD020, 0x3E);
 
@@ -229,7 +229,7 @@ public sealed class VicIITests
     [InlineData(0xD3C0)]
     public void RegistersRepeatEverySixtyFourBytes(ushort mirror)
     {
-        var vic = new VicII();
+        var vic = new VicII(new FakeVicMemory());
 
         vic.Write(mirror, 0x42);
 

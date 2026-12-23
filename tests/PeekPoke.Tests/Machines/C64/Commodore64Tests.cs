@@ -89,6 +89,33 @@ public sealed class Commodore64Tests
     }
 
     [Fact]
+    public void RunFrameStopsExactlyOnAFrameBoundary()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.RunFrame();
+        var before = c64.Cycles;
+
+        c64.RunFrame();
+
+        Assert.Equal(CyclesPerFrame, c64.Cycles - before);
+        Assert.Equal(0, c64.Vic.RasterLine);
+        Assert.Equal(0, c64.Vic.RasterCycle);
+    }
+
+    [Fact]
+    public void RunFrameFromPartwayThroughRunsOnlyTheRestOfTheFrame()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.RunFrame();
+        c64.Run(1000);
+        var before = c64.Cycles;
+
+        c64.RunFrame();
+
+        Assert.Equal(CyclesPerFrame - 1000, c64.Cycles - before);
+    }
+
+    [Fact]
     public void ResetStartsTheProgramOverButKeepsRam()
     {
         var c64 = new Commodore64(RomsWithKernalProgram(

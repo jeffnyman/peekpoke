@@ -29,7 +29,7 @@ namespace PeekPoke.Machines.C64;
 /// nothing in particular until they exist.
 /// </para>
 /// </remarks>
-public sealed class C64Memory : IBus
+public sealed class C64Memory : IBus, IVicMemory
 {
     private const int ColorRamSize = 0x0400;
 
@@ -38,17 +38,14 @@ public sealed class C64Memory : IBus
     private readonly byte[] _basic;
     private readonly byte[] _kernal;
     private readonly byte[] _character;
-    private readonly VicII? _vic;
+    private VicII? _vic;
 
     // The last byte that went across the data bus. An address with nothing
     // behind it doesn't read as any fixed value. It reads as whatever was
     // left on the bus.
     private byte _lastOnBus;
 
-    /// <summary>
-    /// Creates the memory for a machine with the given ROMs and no chips in
-    /// the I/O area.
-    /// </summary>
+    /// <summary>Creates the memory for a machine with the given ROMs.</summary>
     /// <param name="roms">The ROM images to map in.</param>
     public C64Memory(C64RomSet roms)
     {
@@ -56,18 +53,6 @@ public sealed class C64Memory : IBus
         _basic = roms.Basic.ToArray();
         _kernal = roms.Kernal.ToArray();
         _character = roms.Character.ToArray();
-    }
-
-    /// <summary>
-    /// Creates the memory for a machine with the given ROMs and video chip.
-    /// </summary>
-    /// <param name="roms">The ROM images to map in.</param>
-    /// <param name="vic">The video chip, which appears at $D000-$D3FF.</param>
-    public C64Memory(C64RomSet roms, VicII vic)
-        : this(roms)
-    {
-        ArgumentNullException.ThrowIfNull(vic);
-        _vic = vic;
     }
 
     /// <summary>The processor port at $0000 and $0001.</summary>
@@ -95,6 +80,28 @@ public sealed class C64Memory : IBus
     /// The contents of RAM are left alone, just as on a real machine.
     /// </summary>
     public void Reset() => Port.Reset();
+
+    /// <summary>
+    /// Reads memory the way the video chip sees it: straight from RAM, no
+    /// matter what the CPU has banked in, with the character ROM showing at
+    /// $1000-$1FFF of the chip's window.
+    /// </summary>
+    /// <param name="address">A 14-bit address, from $0000 to $3FFF.</param>
+    /// <returns>The byte the video chip sees there.</returns>
+    /// <remarks>
+    /// The chip's 16K window can be moved to any quarter of memory, and the
+    /// character ROM only shows in two of the four positions. For now the
+    /// window is fixed at the bottom quarter, which is where it sits after
+    /// power-on. Moving it is done through a chip that isn't here yet.
+    /// </remarks>
+    public byte ReadVideo(ushort address)
+    {
+        address &= 0x3FFF;
+        return address is >= 0x1000 and <= 0x1FFF ? _character[address - 0x1000] : _ram[address];
+    }
+
+    /// <inheritdoc />
+    public byte ReadColor(ushort index) => _colorRam[index & (ColorRamSize - 1)];
 
     /// <inheritdoc />
     public byte Read(ushort address)
@@ -130,6 +137,11 @@ public sealed class C64Memory : IBus
         // a ROM is currently showing.
         _ram[address] = value;
     }
+
+    // Puts the video chip's registers at $D000-$D3FF. The chip and the memory
+    // each need the other, so one of them has to be handed over after the
+    // fact, and it's this one.
+    internal void Attach(VicII vic) => _vic = vic;
 
     private bool BasicVisible => Port.LoRam && Port.HiRam;
 

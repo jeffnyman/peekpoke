@@ -1,3 +1,4 @@
+using PeekPoke.Chips;
 using PeekPoke.Machines.C64;
 
 namespace PeekPoke.Tests.Machines.C64;
@@ -53,6 +54,48 @@ public sealed class BootTests
         RunUntil(c64, () => Screen.Row(c64.Memory, 5) == "READY.");
 
         Assert.Equal("    **** COMMODORE 64 BASIC V2 ****", Screen.Row(c64.Memory, 1));
+    }
+
+    // Compares the picture against screen memory, one character cell at a
+    // time: every cell should show the shape the character ROM holds for
+    // that screen code, in that cell's color, on the background color.
+    [Fact]
+    public void PictureShowsWhatIsInScreenMemory()
+    {
+        var c64 = new Commodore64(LocalRoms.RequireC64());
+        RunUntil(c64, () => Screen.Row(c64.Memory, 5) == "READY.");
+        c64.RunFrame();
+        c64.RunFrame();
+
+        const byte LightBlue = 14;
+        const byte Blue = 6;
+        var frame = c64.Vic.Frame;
+
+        Assert.Equal(LightBlue, frame[0]);
+        Assert.Equal(LightBlue, frame[^1]);
+
+        for (var cell = 0; cell < Screen.Columns * Screen.Rows; cell++)
+        {
+            var code = c64.Memory.Ram[0x0400 + cell];
+            var color = c64.Memory.ReadColor((ushort)cell);
+            var left = VicII.DisplayLeft + (cell % Screen.Columns * 8);
+            var top = VicII.DisplayTop + (cell / Screen.Columns * 8);
+
+            for (var y = 0; y < 8; y++)
+            {
+                var shape = c64.Memory.ReadVideo((ushort)(0x1000 + (code * 8) + y));
+                for (var x = 0; x < 8; x++)
+                {
+                    var expected = (shape & (0x80 >> x)) != 0 ? color : Blue;
+                    var actual = frame[((top + y) * VicII.FrameWidth) + left + x];
+                    if (expected != actual)
+                    {
+                        Assert.Fail(
+                            $"Cell {cell} (screen code {code}), pixel ({x}, {y}): expected color {expected} but the picture has {actual}.");
+                    }
+                }
+            }
+        }
     }
 
     private static void RunUntil(Commodore64 c64, Func<bool> done)
