@@ -199,6 +199,39 @@ public sealed class C64MemoryTests
         Assert.Equal(TestRoms.BasicFill, memory.Read(0xA000));
     }
 
+    [Fact]
+    public void VideoChipSeesTheCharacterRomInItsOwnPlace()
+    {
+        var memory = Create();
+
+        Assert.Equal(TestRoms.CharacterFill, memory.ReadVideo(0x1000));
+        Assert.Equal(TestRoms.CharacterFill, memory.ReadVideo(0x1FFF));
+        Assert.Equal(RamFill, memory.ReadVideo(0x0FFF));
+        Assert.Equal(RamFill, memory.ReadVideo(0x2000));
+    }
+
+    [Fact]
+    public void VideoChipIgnoresTheCpuBanking()
+    {
+        var memory = Create();
+        memory.Ram[0x0400] = 0x12;
+
+        SwitchEverythingToRam(memory);
+
+        Assert.Equal(TestRoms.CharacterFill, memory.ReadVideo(0x1000));
+        Assert.Equal(0x12, memory.ReadVideo(0x0400));
+    }
+
+    [Fact]
+    public void VideoChipReadsColorRamDirectly()
+    {
+        var memory = Create();
+
+        memory.Write(0xD800 + 5, 0x0A);
+
+        Assert.Equal(0x0A, memory.ReadColor(5));
+    }
+
     // The classic trick, run on the real CPU: copy a byte of BASIC ROM into
     // the RAM underneath it, switch BASIC out, and read the copy back.
     [Fact]
