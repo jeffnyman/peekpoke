@@ -89,6 +89,158 @@ public sealed class Commodore64Tests
     }
 
     [Fact]
+    public void TimerInterruptFromTheFirstCiaReachesTheCpuAsIrq()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            [
+                0xA9, 0xE7,        // LDA #$E7
+                0x8D, 0x04, 0xDC,  // STA $DC04
+                0xA9, 0x03,        // LDA #$03
+                0x8D, 0x05, 0xDC,  // STA $DC05   (timer A: 999, so every 1,000 cycles)
+                0xA9, 0x81,        // LDA #$81
+                0x8D, 0x0D, 0xDC,  // STA $DC0D   (enable the timer A interrupt)
+                0xA9, 0x11,        // LDA #$11
+                0x8D, 0x0E, 0xDC,  // STA $DC0E   (load and start)
+                0x58,              // CLI
+                0x4C, 0x15, 0xE0,  // JMP *
+            ],
+            irqHandler:
+            [
+                0xE6, 0x02,        // INC $02
+                0xAD, 0x0D, 0xDC,  // LDA $DC0D   (acknowledge)
+                0x40,              // RTI
+            ]));
+
+        c64.Run(50_500);
+
+        Assert.Equal(50, c64.Memory.Ram[0x0002]);
+    }
+
+    [Fact]
+    public void TimerInterruptFromTheSecondCiaReachesTheCpuAsNmi()
+    {
+        // Interrupts stay masked the whole time, which stops IRQ but not NMI.
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            [
+                0xA9, 0xE7,        // LDA #$E7
+                0x8D, 0x04, 0xDD,  // STA $DD04
+                0xA9, 0x03,        // LDA #$03
+                0x8D, 0x05, 0xDD,  // STA $DD05   (timer A: every 1,000 cycles)
+                0xA9, 0x81,        // LDA #$81
+                0x8D, 0x0D, 0xDD,  // STA $DD0D   (enable the timer A interrupt)
+                0xA9, 0x11,        // LDA #$11
+                0x8D, 0x0E, 0xDD,  // STA $DD0E   (load and start)
+                0x4C, 0x14, 0xE0,  // JMP *
+            ],
+            irqHandler: [],
+            nmiHandler:
+            [
+                0xE6, 0x02,        // INC $02
+                0xAD, 0x0D, 0xDD,  // LDA $DD0D   (acknowledge)
+                0x40,              // RTI
+            ]));
+
+        c64.Run(50_500);
+
+        Assert.Equal(50, c64.Memory.Ram[0x0002]);
+    }
+
+    [Fact]
+    public void ResetStopsTheCiaTimers()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Cia1.Write(0xDC0D, 0x81);
+        c64.Cia1.Write(0xDC0E, 0x11);
+        c64.Run(100);
+
+        c64.Reset();
+        c64.Run(100);
+
+        Assert.Equal(0x00, c64.Cia1.Read(0xDC0E));
+        Assert.False(c64.Cia1.InterruptLine);
+    }
+
+    // The two low pins of the second CIA's port A pick the quarter of memory
+    // the video chip looks at, and they're inverted: 3 is the bottom quarter
+    // and 0 is the top.
+    [Theory]
+    [InlineData(0b11, 0x0000)]
+    [InlineData(0b10, 0x4000)]
+    [InlineData(0b01, 0x8000)]
+    [InlineData(0b00, 0xC000)]
+    public void SecondCiaChoosesWhichQuarterOfMemoryTheVideoChipSees(byte pins, int start)
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Memory.Ram[start + 0x0400] = 0x99;
+        c64.Memory.Ram[start + 0x3FFF] = 0x77;
+
+        c64.Memory.Write(0xDD02, 0x03);
+        c64.Memory.Write(0xDD00, pins);
+
+        Assert.Equal(0x99, c64.Memory.ReadVideo(0x0400));
+        Assert.Equal(0x77, c64.Memory.ReadVideo(0x3FFF));
+    }
+
+    [Theory]
+    [InlineData(0b11, true)]
+    [InlineData(0b10, false)]
+    [InlineData(0b01, true)]
+    [InlineData(0b00, false)]
+    public void CharacterRomShowsInOnlyTwoOfTheFourQuarters(byte pins, bool showsRom)
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Memory.Ram.Fill(0x33);
+
+        c64.Memory.Write(0xDD02, 0x03);
+        c64.Memory.Write(0xDD00, pins);
+
+        Assert.Equal(showsRom ? TestRoms.CharacterFill : (byte)0x33, c64.Memory.ReadVideo(0x1000));
+        Assert.Equal(showsRom ? TestRoms.CharacterFill : (byte)0x33, c64.Memory.ReadVideo(0x1FFF));
+    }
+
+    [Fact]
+    public void VideoChipSeesTheBottomQuarterWhileThePinsAreStillInputs()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Memory.Ram[0x0400] = 0x99;
+
+        c64.Memory.Write(0xDD00, 0x00);
+
+        Assert.Equal(0x99, c64.Memory.ReadVideo(0x0400));
+    }
+
+    // With nothing plugged into the serial bus, the clock and data lines the
+    // machine reads on bits 6 and 7 are the opposite of what it drives on
+    // bits 4 and 5.
+    [Theory]
+    [InlineData(0x00, 0xC0)]
+    [InlineData(0x10, 0x80)]
+    [InlineData(0x20, 0x40)]
+    [InlineData(0x30, 0x00)]
+    public void SerialBusLinesReadBackInvertedWithNothingConnected(byte driven, byte expectedInputs)
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+
+        c64.Memory.Write(0xDD02, 0x3F);
+        c64.Memory.Write(0xDD00, driven);
+        c64.Tick();
+
+        Assert.Equal(expectedInputs, c64.Memory.Read(0xDD00) & 0xC0);
+    }
+
+    [Fact]
+    public void TimeOfDayClocksRunOffFiftyHertzMains()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Cia1.Write(0xDC0E, 0x80);
+
+        // Ten seconds, give or take the rounding of the mains period.
+        c64.Run(9_852_480 + 20_000);
+
+        Assert.Equal(0x10, c64.Cia1.Read(0xDC09));
+    }
+
+    [Fact]
     public void RunFrameStopsExactlyOnAFrameBoundary()
     {
         var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
@@ -132,13 +284,19 @@ public sealed class Commodore64Tests
     private static C64RomSet RomsWithKernalProgram(params byte[] program) =>
         RomsWithKernalProgram(program, irqHandler: []);
 
+    private static C64RomSet RomsWithKernalProgram(byte[] program, byte[] irqHandler) =>
+        RomsWithKernalProgram(program, irqHandler, nmiHandler: []);
+
     // Builds a fake KERNAL: the program goes at $E000 where the reset vector
-    // points, and the interrupt handler goes at $F000.
-    private static C64RomSet RomsWithKernalProgram(byte[] program, byte[] irqHandler)
+    // points, the IRQ handler goes at $F000, and the NMI handler at $F800.
+    private static C64RomSet RomsWithKernalProgram(byte[] program, byte[] irqHandler, byte[] nmiHandler)
     {
         var kernal = new byte[C64RomSet.KernalSize];
         program.CopyTo(kernal, 0x0000);
         irqHandler.CopyTo(kernal, 0x1000);
+        nmiHandler.CopyTo(kernal, 0x1800);
+        kernal[0x1FFA] = 0x00;
+        kernal[0x1FFB] = 0xF8;
         kernal[0x1FFC] = 0x00;
         kernal[0x1FFD] = 0xE0;
         kernal[0x1FFE] = 0x00;
