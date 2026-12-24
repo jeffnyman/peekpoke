@@ -733,9 +733,10 @@ public sealed partial class Mos6502
     //     an IRQ, since both go through the same vector.
     //   - Reset keeps the CPU from writing, so its three "pushes" turn into
     //     reads that still move the stack pointer.
-    //   - The vector isn't chosen until the last moment. If an NMI has shown
-    //     up by then, it takes over the sequence, even one that started out
-    //     as a BRK or an IRQ.
+    //   - The vector isn't chosen until the status is pushed, five cycles
+    //     in. If an NMI has shown up by then, it takes over the sequence,
+    //     even one that started out as a BRK or an IRQ. One that shows up
+    //     any later has to wait its turn.
     private void TickInterrupt()
     {
         switch (_step)
@@ -762,10 +763,7 @@ public sealed partial class Mos6502
 
             case 4:
                 PushUnlessResetting(_servicing ? _p : (byte)(_p | FlagBreak));
-                _step = 5;
-                break;
 
-            case 5:
                 if (_resetting)
                 {
                     _pointer = ResetVector;
@@ -780,6 +778,10 @@ public sealed partial class Mos6502
                     _pointer = IrqVector;
                 }
 
+                _step = 5;
+                break;
+
+            case 5:
                 _data = Read(_pointer);
                 SetFlag(FlagInterruptDisable, true);
                 _step = 6;
