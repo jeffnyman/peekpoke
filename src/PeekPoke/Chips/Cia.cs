@@ -17,8 +17,8 @@ namespace PeekPoke.Chips;
 /// Sixteen registers, repeated every sixteen addresses. This models the
 /// original 6526, where the interrupt line follows the interrupt flag by one
 /// cycle. Still missing: the serial shift register (its data register just
-/// holds what was written), the timer outputs on port B, and the FLAG and
-/// CNT pins. Timers set to count CNT pulses never count.
+/// holds what was written) and the FLAG and CNT pins. Timers set to count
+/// CNT pulses never count.
 /// </para>
 /// </remarks>
 public sealed class Cia
@@ -39,6 +39,13 @@ public sealed class Cia
 
     private byte _interruptData;
     private byte _interruptMask;
+
+    // A request for an interrupt takes two steps to reach the pin. Something
+    // that happens inside a cycle, like a timer running out, enters at the
+    // first step and is on the pin the cycle after. A write from the CPU
+    // lands after the chip has done its work for the cycle, so it waits one
+    // cycle longer.
+    private bool _interruptRequested;
     private bool _interruptNext;
 
     // The clock, its alarm, and the snapshot a program reads from. Each is
@@ -73,7 +80,29 @@ public sealed class Cia
     /// What the chip itself puts on the port B pins. A pin set to output
     /// carries its data bit. A pin set to input is pulled high.
     /// </summary>
-    public byte PortBOutput => (byte)(_latchB | ~_directionB);
+    /// <remarks>
+    /// Either timer can take over a pin here to show when it runs out: timer
+    /// A on bit 6 and timer B on bit 7. A pin taken over this way is an
+    /// output no matter what the direction register says.
+    /// </remarks>
+    public byte PortBOutput
+    {
+        get
+        {
+            var pins = _latchB | ~_directionB;
+            if (_timerA.DrivesPin)
+            {
+                pins = (pins & ~0x40) | (_timerA.PinLevel ? 0x40 : 0x00);
+            }
+
+            if (_timerB.DrivesPin)
+            {
+                pins = (pins & ~0x80) | (_timerB.PinLevel ? 0x80 : 0x00);
+            }
+
+            return (byte)pins;
+        }
+    }
 
     /// <summary>
     /// The levels actually on the port A pins, which is what a program reads
@@ -106,6 +135,7 @@ public sealed class Cia
         _serialData = 0;
         _interruptData = 0;
         _interruptMask = 0;
+        _interruptRequested = false;
         _interruptNext = false;
         InterruptLine = false;
         _timerA.Reset();
@@ -119,31 +149,33 @@ public sealed class Cia
     {
         if (_interruptNext)
         {
-            _interruptNext = false;
             InterruptLine = true;
         }
 
-        var timerAUnderflowed = _timerA.Tick(pulse: !_timerA.CountsExternalPulses);
-        if (timerAUnderflowed)
+        var timerARanOut = _timerA.Tick();
+        if (timerARanOut)
         {
             Raise(TimerAInterrupt);
         }
 
-        // Timer B can count clock cycles or timer A running out. Its other
-        // two settings involve the CNT pin, which nothing is connected to. A
-        // pin left alone sits high, so "timer A while CNT is high" is just
-        // timer A, and "pulses on CNT" never happens.
-        var timerBPulse = ((_timerB.Control >> 5) & 0x03) switch
-        {
-            0 => true,
-            1 => false,
-            _ => timerAUnderflowed,
-        };
-
-        if (_timerB.Tick(timerBPulse))
+        if (_timerB.Tick())
         {
             Raise(TimerBInterrupt);
         }
+
+        // Timer B can count timer A running out in place of clock cycles.
+        // One of the two settings for that also wants the CNT pin high,
+        // which it always is with nothing connected.
+        if (timerARanOut && _timerB.CountsOtherTimer)
+        {
+            _timerB.AddPulse();
+        }
+
+        _timerA.EndCycle();
+        _timerB.EndCycle();
+
+        _interruptNext = _interruptRequested;
+        _interruptRequested = false;
     }
 
     /// <summary>
@@ -220,8 +252,11 @@ public sealed class Cia
             case 0x0C: return _serialData;
 
             case 0x0D:
+                // This also calls off an interrupt that's on its way to the
+                // pin but hasn't got there yet.
                 var data = (byte)(_interruptData | (InterruptLine ? 0x80 : 0x00));
                 _interruptData = 0;
+                _interruptRequested = false;
                 _interruptNext = false;
                 InterruptLine = false;
                 return data;
@@ -252,8 +287,8 @@ public sealed class Cia
             case 0x0B: WriteClock(3, (byte)(value & 0x9F)); break;
             case 0x0C: _serialData = value; break;
             case 0x0D: WriteInterruptMask(value); break;
-            case 0x0E: _timerA.WriteControl(value); break;
-            default: _timerB.WriteControl(value); break;
+            case 0x0E: _timerA.WriteControl(value, countsClock: (value & 0x20) == 0); break;
+            default: _timerB.WriteControl(value, countsClock: (value & 0x60) == 0); break;
         }
     }
 
@@ -262,7 +297,7 @@ public sealed class Cia
         _interruptData |= source;
         if ((_interruptMask & source) != 0 && !InterruptLine)
         {
-            _interruptNext = true;
+            _interruptRequested = true;
         }
     }
 
@@ -283,7 +318,7 @@ public sealed class Cia
         // Switching on a source that has already fired gets an interrupt.
         if ((_interruptData & _interruptMask) != 0 && !InterruptLine)
         {
-            _interruptNext = true;
+            _interruptRequested = true;
         }
     }
 
@@ -366,100 +401,188 @@ public sealed class Cia
 
     // One of the two interval timers: a 16-bit counter that counts down and
     // a latch holding the value it starts over from.
+    //
+    // Nothing a program asks of a timer happens at once. Each request works
+    // its way through the chip a step per cycle, and the steps are different
+    // lengths: a pulse to count takes three cycles to move the counter, and
+    // a load takes two. The timing here follows the tables published with
+    // Wolfgang Lorenz's C64 test suite, which were measured on a real chip.
     private sealed class Timer
     {
         private const byte StartBit = 0x01;
+        private const byte PinBit = 0x02;
+        private const byte ToggleBit = 0x04;
         private const byte OneShotBit = 0x08;
         private const byte ForceLoadBit = 0x10;
-        private const byte ExternalPulsesBit = 0x20;
 
-        // Changes don't take hold at once. A pulse to count spends two
-        // cycles working through the chip before the counter moves, so this
-        // holds the last three cycles' worth, newest in bit 0.
-        private int _pulses;
+        // The steps, one bit each. A pulse enters at Count0 and moves up one
+        // step per cycle. The counter moves when a pulse reaches Count3. A
+        // load enters at Load0 and happens at Load1.
+        private const int Count0 = 0x01;
+        private const int Count1 = 0x02;
+        private const int Count2 = 0x04;
+        private const int Count3 = 0x08;
+        private const int Load0 = 0x10;
+        private const int Load1 = 0x20;
+        private const int OneShot0 = 0x40;
+        private const int CarriedForward = Count1 | Count2 | Count3 | Load1;
 
-        // A load asked for by a program lands two cycles later. Zero when
-        // there's none on the way.
-        private int _loadCountdown;
+        // What's in each step right now, and what gets fed in at the bottom
+        // every cycle for as long as the control register stays as it is.
+        private int _steps;
+        private int _feed;
 
         private ushort _latch = 0xFFFF;
+
+        // Flips each time the timer runs out. Starting the timer sets it
+        // high, and nothing else does.
+        private bool _toggle = true;
+
+        // High for the one cycle in which the timer runs out.
+        private bool _pulse;
+
+        // Whether the counter was loaded from the latch this cycle.
+        private bool _loaded;
 
         public ushort Counter { get; private set; }
 
         public byte Control { get; private set; }
 
-        public bool CountsExternalPulses => (Control & ExternalPulsesBit) != 0;
+        public bool DrivesPin => (Control & PinBit) != 0;
+
+        public bool PinLevel => (Control & ToggleBit) != 0 ? _toggle : _pulse;
+
+        public bool CountsOtherTimer => (Control & 0x41) == 0x41;
 
         public void Reset()
         {
             _latch = 0xFFFF;
             Counter = 0;
             Control = 0;
-            _pulses = 0;
-            _loadCountdown = 0;
+            _steps = 0;
+            _feed = 0;
+            _toggle = true;
+            _pulse = false;
+            _loaded = false;
         }
 
-        public void WriteLatchLow(byte value) => _latch = (ushort)((_latch & 0xFF00) | value);
+        public void WriteLatchLow(byte value)
+        {
+            _latch = (ushort)((_latch & 0xFF00) | value);
+            PassThrough();
+        }
 
         public void WriteLatchHigh(byte value)
         {
             _latch = (ushort)((_latch & 0x00FF) | (value << 8));
+            PassThrough();
 
-            // A stopped timer takes the new value right away. A running one
-            // picks it up the next time it runs out.
+            // A stopped timer takes the new value. A running one picks it up
+            // the next time it runs out.
             if ((Control & StartBit) == 0)
             {
-                _loadCountdown = 2;
+                _steps |= Load0;
             }
         }
 
-        public void WriteControl(byte value)
+        public void WriteControl(byte value, bool countsClock)
         {
+            var wasStarted = (Control & StartBit) != 0;
+            var started = (value & StartBit) != 0;
+
             // The force-load bit is a trigger, not a setting. It never
             // reads back as set.
             Control = (byte)(value & ~ForceLoadBit);
+
+            if (started && countsClock)
+            {
+                _steps |= Count1 | Count0;
+                _feed |= Count0;
+            }
+            else
+            {
+                _steps &= ~(Count1 | Count0);
+                _feed &= ~Count0;
+            }
+
             if ((value & ForceLoadBit) != 0)
             {
-                _loadCountdown = 2;
+                _steps |= Load0;
+            }
+
+            if ((value & OneShotBit) != 0)
+            {
+                _feed |= OneShot0;
+            }
+            else
+            {
+                _feed &= ~OneShot0;
+            }
+
+            if (started && !wasStarted)
+            {
+                _toggle = true;
             }
         }
 
-        // Runs the timer for a cycle and says whether it ran out. The pulse
-        // is whatever this timer counts: every cycle, or the other timer
-        // running out.
-        public bool Tick(bool pulse)
+        // Runs the timer for a cycle and says whether it ran out.
+        public bool Tick()
         {
-            var started = (Control & StartBit) != 0;
-            _pulses = ((_pulses << 1) | (started && pulse ? 1 : 0)) & 0b111;
+            _pulse = false;
+            _loaded = false;
 
-            var underflowed = false;
-            if ((_pulses & 0b100) != 0)
+            if ((_steps & Count3) != 0)
             {
-                if (Counter == 0)
-                {
-                    // Running out takes the place of a count, which is why a
-                    // timer loaded with N comes around every N + 1 cycles.
-                    underflowed = true;
-                    Counter = _latch;
-
-                    if ((Control & OneShotBit) != 0)
-                    {
-                        Control &= unchecked((byte)~StartBit);
-                        _pulses = 0;
-                    }
-                }
-                else
-                {
-                    Counter--;
-                }
+                Counter--;
             }
 
-            if (_loadCountdown > 0 && --_loadCountdown == 0)
+            // Running out isn't the counter passing zero. It's the counter
+            // sitting at zero with another count on the way, and the reload
+            // happens then and there. So a running timer never shows zero,
+            // and one loaded with N comes around every N + 1 cycles.
+            var ranOut = false;
+            if (Counter == 0 && (_steps & Count2) != 0)
+            {
+                ranOut = true;
+
+                // One-shot mode goes by the control bit as it is now or as
+                // it was a cycle ago, whichever says to stop.
+                if ((Control & OneShotBit) != 0 || (_steps & OneShot0) != 0)
+                {
+                    Control &= unchecked((byte)~StartBit);
+                    _steps &= ~(Count2 | Count1 | Count0);
+                    _feed &= ~Count0;
+                }
+
+                _steps |= Load1;
+                _toggle = !_toggle;
+                _pulse = true;
+            }
+
+            // A load also throws away the count that was next in line, which
+            // is why the counter holds for a cycle after any load.
+            if ((_steps & Load1) != 0)
+            {
+                Counter = _latch;
+                _steps &= ~Count2;
+                _loaded = true;
+            }
+
+            return ranOut;
+        }
+
+        // A write to the latch that lands in the same cycle as a load goes
+        // straight through to the counter.
+        private void PassThrough()
+        {
+            if (_loaded)
             {
                 Counter = _latch;
             }
-
-            return underflowed;
         }
+
+        public void AddPulse() => _steps |= Count1;
+
+        public void EndCycle() => _steps = ((_steps << 1) & CarriedForward) | _feed;
     }
 }
