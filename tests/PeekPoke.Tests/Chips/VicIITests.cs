@@ -15,6 +15,85 @@ public sealed class VicIITests
         Assert.Equal(0, vic.RasterCycle);
     }
 
+    // Line $33 is the first bad line with the vertical scroll at its usual
+    // setting of 3. The chip's documentation numbers cycles from 1, and it
+    // holds the bus from cycle 12 through cycle 54.
+    [Fact]
+    public void BusIsHeldFromCycleTwelveThroughFiftyFourOfABadLine()
+    {
+        var vic = new VicII(new FakeVicMemory());
+        vic.Write(0xD011, 0x1B);
+        RunToLine(vic, 0x33);
+
+        var held = new List<int>();
+        for (var cycle = 1; cycle <= VicII.CyclesPerLine; cycle++)
+        {
+            if (!vic.BusAvailable)
+            {
+                held.Add(cycle);
+            }
+
+            vic.Tick();
+        }
+
+        Assert.Equal(Enumerable.Range(12, 43), held);
+    }
+
+    [Theory]
+    [InlineData(0x32)]
+    [InlineData(0x34)]
+    [InlineData(0x3A)]
+    [InlineData(0x2B)]
+    [InlineData(0xFB)]
+    public void BusIsNeverHeldOnAnOrdinaryLine(int line)
+    {
+        var vic = new VicII(new FakeVicMemory());
+        vic.Write(0xD011, 0x1B);
+        RunToLine(vic, line);
+
+        for (var cycle = 0; cycle < VicII.CyclesPerLine; cycle++)
+        {
+            Assert.True(vic.BusAvailable);
+            vic.Tick();
+        }
+    }
+
+    [Fact]
+    public void BadLinesComeEveryEighthLineAndFollowTheVerticalScroll()
+    {
+        var vic = new VicII(new FakeVicMemory());
+        vic.Write(0xD011, 0x15);
+        RunToLine(vic, 0);
+
+        var badLines = new List<int>();
+        for (var line = 0; line < VicII.LinesPerFrame; line++)
+        {
+            Run(vic, 20);
+            if (!vic.BusAvailable)
+            {
+                badLines.Add(line);
+            }
+
+            Run(vic, VicII.CyclesPerLine - 20);
+        }
+
+        Assert.Equal(Enumerable.Range(0, 25).Select(row => 0x35 + (row * 8)), badLines);
+    }
+
+    [Fact]
+    public void BusIsNeverHeldWithTheDisplaySwitchedOff()
+    {
+        var vic = new VicII(new FakeVicMemory());
+        vic.Write(0xD011, 0x0B);
+        RunToLine(vic, 0);
+
+        for (var cycle = 0; cycle < VicII.CyclesPerLine * VicII.LinesPerFrame; cycle++)
+        {
+            Assert.True(vic.BusAvailable);
+            vic.Tick();
+        }
+    }
+
     [Fact]
     public void RasterLineIsSixtyThreeCyclesLong()
     {

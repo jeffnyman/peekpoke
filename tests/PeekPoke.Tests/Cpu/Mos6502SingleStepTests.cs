@@ -67,15 +67,26 @@ public sealed class Mos6502SingleStepTests
         // that jam the CPU never finish at all, so for those the test data
         // records a fixed number of cycles and that's how many get run.
         var expectedCount = expectedCycles.GetArrayLength();
+        var mispredictedWrite = false;
         do
         {
+            // The CPU has to know ahead of time whether a cycle will write,
+            // because that decides whether RDY can hold it up. Check its
+            // answer against what it then goes and does.
+            var saysItWillWrite = cpu.WritesNextCycle;
             cpu.Tick();
+            mispredictedWrite |= saysItWillWrite != bus.Accesses[^1].IsWrite;
         }
         while (cpu.IsJammed
             ? bus.Accesses.Count < expectedCount
             : !cpu.AtInstructionBoundary && bus.Accesses.Count < 16);
 
         var problems = new List<string>();
+
+        if (mispredictedWrite)
+        {
+            problems.Add("WritesNextCycle got a cycle wrong");
+        }
 
         Check(problems, "PC", final.GetProperty("pc").GetInt32(), cpu.PC);
         Check(problems, "S", final.GetProperty("s").GetInt32(), cpu.S);

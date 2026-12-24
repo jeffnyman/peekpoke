@@ -296,6 +296,19 @@ public sealed class Commodore64Tests
         Assert.Equal(0x10, c64.Cia1.Read(0xDC09));
     }
 
+    // A program that never writes loses all 43 cycles of every bad line,
+    // and there are 25 bad lines in a frame.
+    [Fact]
+    public void CpuLosesFortyThreeCyclesOnEveryBadLine()
+    {
+        var withDisplay = CyclesTheCpuGetsInAFrame(displayOn: true);
+        var without = CyclesTheCpuGetsInAFrame(displayOn: false);
+
+        // The count is only good to within an instruction or so.
+        Assert.InRange(without - withDisplay, (25 * 43) - 8, (25 * 43) + 8);
+        Assert.InRange(without, CyclesPerFrame - 8, CyclesPerFrame + 8);
+    }
+
     [Fact]
     public void RunFrameStopsExactlyOnAFrameBoundary()
     {
@@ -335,6 +348,30 @@ public sealed class Commodore64Tests
         c64.Run(100);
 
         Assert.Equal(2, c64.Memory.Ram[0x0002]);
+    }
+
+    // Runs a loop that does nothing but count in X and Y, and works out
+    // from how far it got how many cycles the CPU was given.
+    private static int CyclesTheCpuGetsInAFrame(bool displayOn)
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            0xE8,               // INX
+            0xD0, 0xFD,         // BNE back to the INX
+            0xC8,               // INY
+            0x4C, 0x00, 0xE0)); // JMP to the INX
+        c64.Vic.Write(0xD011, (byte)(displayOn ? 0x1B : 0x0B));
+        c64.RunFrame();
+        c64.RunFrame();
+        var before = Progress(c64);
+
+        c64.RunFrame();
+
+        return Progress(c64) - before;
+
+        // Each trip around the inner loop is five cycles. Every 256th trip
+        // the branch falls through, which saves a cycle, and then the INY
+        // and JMP cost five more.
+        static int Progress(Commodore64 c64) => (c64.Cpu.Y * ((256 * 5) + 4)) + (c64.Cpu.X * 5);
     }
 
     private static C64RomSet RomsWithKernalProgram(params byte[] program) =>

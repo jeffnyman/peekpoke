@@ -129,8 +129,19 @@ public sealed class BootTests
         Assert.Equal(LightBlue, frame[0]);
         Assert.Equal(LightBlue, frame[^1]);
 
+        // The cursor sits just under the prompt and blinks on its own
+        // schedule. If it flips partway through a frame, the picture and
+        // screen memory rightly disagree about that one cell, so it's left
+        // out.
+        const int CursorCell = 6 * Screen.Columns;
+
         for (var cell = 0; cell < Screen.Columns * Screen.Rows; cell++)
         {
+            if (cell == CursorCell)
+            {
+                continue;
+            }
+
             var code = c64.Memory.Ram[0x0400 + cell];
             var color = c64.Memory.ReadColor((ushort)cell);
             var left = VicII.DisplayLeft + (cell % Screen.Columns * 8);

@@ -140,6 +140,9 @@ public sealed class Commodore64
         // and the RESTORE key.
         Cpu.IrqLine = Vic.IrqLine || Cia1.InterruptLine;
         Cpu.NmiLine = Cia2.InterruptLine || Keyboard.RestoreDown;
+
+        // When the video chip needs the bus for itself, the CPU waits.
+        Cpu.RdyLine = Vic.BusAvailable;
         _loadTrap.Check();
         Cpu.Tick();
         Cycles++;
