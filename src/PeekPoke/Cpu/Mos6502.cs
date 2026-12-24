@@ -140,6 +140,61 @@ public sealed partial class Mos6502
     public bool NmiLine { get; set; }
 
     /// <summary>
+    /// The RDY line. Set it to <see langword="false"/> to make the CPU wait.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// This is how another chip borrows the bus. With the line held low, the
+    /// CPU stops in its tracks at the next cycle in which it would read, and
+    /// stays there until the line comes back.
+    /// </para>
+    /// <para>
+    /// It doesn't stop for writes. A write already underway goes through,
+    /// and so do any that follow it directly. No instruction writes on more
+    /// than three cycles in a row, which is why a chip that wants the bus
+    /// gives three cycles' notice.
+    /// </para>
+    /// <para>
+    /// A waiting CPU still watches its interrupt lines.
+    /// </para>
+    /// </remarks>
+    public bool RdyLine { get; set; } = true;
+
+    /// <summary>
+    /// Whether the cycle the next <see cref="Tick"/> runs is one where the
+    /// CPU writes to the bus. That's the one thing that keeps it going
+    /// while <see cref="RdyLine"/> is low.
+    /// </summary>
+    public bool WritesNextCycle
+    {
+        get
+        {
+            if (_step == 0)
+            {
+                return false;
+            }
+
+            if (_step >= AccessStep)
+            {
+                return _instruction.Access switch
+                {
+                    Access.Write => true,
+                    Access.ReadModifyWrite => _step > AccessStep,
+                    _ => false,
+                };
+            }
+
+            return _instruction.Mode switch
+            {
+                Mode.Push => _step == 2,
+                Mode.JumpSubroutine => _step is 3 or 4,
+                Mode.Interrupt => !_resetting && _step is 2 or 3 or 4,
+                _ => false,
+            };
+        }
+    }
+
+    /// <summary>
     /// Whether the CPU has locked up after fetching one of the twelve
     /// undocumented opcodes that halt it. A jammed CPU keeps the clock
     /// running and the bus busy but never fetches another instruction.
@@ -171,11 +226,15 @@ public sealed partial class Mos6502
         // through before a waiting IRQ is taken.
         _pollNow = _nmiLatched || (_irqSampled && !GetFlag(FlagInterruptDisable));
 
-        RunCycle();
-
-        if (_step == 0)
+        // With RDY low the cycle doesn't happen, unless it's a write.
+        if (RdyLine || WritesNextCycle)
         {
-            _serviceNext = InterruptRecognized();
+            RunCycle();
+
+            if (_step == 0)
+            {
+                _serviceNext = InterruptRecognized();
+            }
         }
 
         // Sample the lines for the next cycle to see.
