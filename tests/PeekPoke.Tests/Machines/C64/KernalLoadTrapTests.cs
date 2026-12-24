@@ -5,7 +5,8 @@ namespace PeekPoke.Tests.Machines.C64;
 
 /// <summary>
 /// Checks the quick-load trap against a made-up KERNAL that has nothing in
-/// it but the three entry points, which is the point: the trap should need
+/// it but three entry points, two of which only write down what they're
+/// told in the documented places. That's the point: the trap should need
 /// nothing else.
 /// </summary>
 public sealed class KernalLoadTrapTests
@@ -72,6 +73,22 @@ public sealed class KernalLoadTrapTests
         c64.Run(200);
 
         Assert.Equal(["GAME*"], source.Asked);
+    }
+
+    // Plenty of programs skip SETLFS and SETNAM and write the device and
+    // file name straight into the places the KERNAL keeps them.
+    [Fact]
+    public void ProgramThatWritesTheKernalVariablesItselfGetsTheFileItNamed()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1, name: "NEXT PART", writeVariablesDirectly: true);
+        var source = new RecordingSource(Program);
+        c64.FileSource = source;
+
+        c64.Run(200);
+
+        Assert.Equal(["NEXT PART"], source.Asked);
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+        Assert.Equal([0x11, 0x22, 0x33, 0x44], c64.Memory.Ram.Slice(0x6000, 4).ToArray());
     }
 
     [Fact]
@@ -168,11 +185,12 @@ public sealed class KernalLoadTrapTests
         byte secondaryAddress,
         string name = "FILE",
         bool verify = false,
-        bool switchKernalOut = false)
+        bool switchKernalOut = false,
+        bool writeVariablesDirectly = false)
     {
         var kernal = new byte[C64RomSet.KernalSize];
 
-        byte[] calls =
+        byte[] setUpThroughTheKernal =
         [
             0xA9, 0x01,                    // LDA #1        (file number)
             0xA2, device,                  // LDX #device
@@ -182,6 +200,25 @@ public sealed class KernalLoadTrapTests
             0xA2, NameAddress & 0xFF,      // LDX #<name
             0xA0, NameAddress >> 8,        // LDY #>name
             0x20, 0xBD, 0xFF,              // JSR SETNAM
+        ];
+
+        byte[] setUpDirectly =
+        [
+            0xA9, device,                  // LDA #device
+            0x85, 0xBA,                    // STA $BA
+            0xA9, secondaryAddress,        // LDA #secondary
+            0x85, 0xB9,                    // STA $B9
+            0xA9, (byte)name.Length,       // LDA #length
+            0x85, 0xB7,                    // STA $B7
+            0xA9, NameAddress & 0xFF,      // LDA #<name
+            0x85, 0xBB,                    // STA $BB
+            0xA9, NameAddress >> 8,        // LDA #>name
+            0x85, 0xBC,                    // STA $BC
+        ];
+
+        byte[] calls =
+        [
+            .. writeVariablesDirectly ? setUpDirectly : setUpThroughTheKernal,
             0xA9, (byte)(verify ? 1 : 0),  // LDA #0 or #1  (load or verify)
             0xA2, CallerAddress & 0xFF,    // LDX #<address
             0xA0, CallerAddress >> 8,      // LDY #>address
@@ -205,10 +242,12 @@ public sealed class KernalLoadTrapTests
             0x9D, 0x00, 0xF1,              // STA $F100,X
             0xBD, 0x00, 0xF2,              // LDA $F200,X   (the spin)
             0x9D, 0x00, 0xF2,              // STA $F200,X
+            0xBD, 0x00, 0xF3,              // LDA $F300,X   (SETLFS and SETNAM)
+            0x9D, 0x00, 0xF3,              // STA $F300,X
             0xBD, 0x00, 0xFF,              // LDA $FF00,X   (the entry points)
             0x9D, 0x00, 0xFF,              // STA $FF00,X
             0xE8,                          // INX
-            0xD0, 0xE5,                    // BNE back to the first LDA
+            0xD0, 0xDF,                    // BNE back to the first LDA
             0xA9, 0x35,                    // LDA #$35
             0x85, 0x01,                    // STA $01       (KERNAL out, I/O in)
             0xA9, 0x07,                    // LDA #$07
@@ -230,8 +269,16 @@ public sealed class KernalLoadTrapTests
         kernal[0x1200] = 0x4C;  // JMP $F200
         kernal[0x1201] = 0x00;
         kernal[0x1202] = 0xF2;
-        kernal[0x1FBA] = 0x60;  // SETLFS: RTS
-        kernal[0x1FBD] = 0x60;  // SETNAM: RTS
+        // SETLFS and SETNAM do what the real ones do and no more: store
+        // their registers where the memory map says they go.
+        byte[] setLfs = [0x85, 0xB8, 0x86, 0xBA, 0x84, 0xB9, 0x60]; // STA $B8, STX $BA, STY $B9, RTS
+        byte[] setNam = [0x85, 0xB7, 0x86, 0xBB, 0x84, 0xBC, 0x60]; // STA $B7, STX $BB, STY $BC, RTS
+        setLfs.CopyTo(kernal, 0x1300);
+        setNam.CopyTo(kernal, 0x1310);
+        byte[] jumpToSetLfs = [0x4C, 0x00, 0xF3];
+        byte[] jumpToSetNam = [0x4C, 0x10, 0xF3];
+        jumpToSetLfs.CopyTo(kernal, 0x1FBA);
+        jumpToSetNam.CopyTo(kernal, 0x1FBD);
         kernal[0x1FD5] = 0x4C;  // LOAD: JMP $F100
         kernal[0x1FD6] = 0x00;
         kernal[0x1FD7] = 0xF1;

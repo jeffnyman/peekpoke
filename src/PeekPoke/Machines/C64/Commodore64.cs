@@ -87,9 +87,10 @@ public sealed class Commodore64
     /// talk to the drive on their own, such as anything with a fast loader.
     /// </para>
     /// <para>
-    /// Only the KERNAL's published entry points are involved, so this works
-    /// with any KERNAL that keeps to them. It stands aside whenever the
-    /// KERNAL ROM is switched out.
+    /// This relies on the KERNAL's published LOAD entry point and on the
+    /// five documented memory locations where it keeps the file name and
+    /// device, and on nothing else, so it works with any KERNAL that keeps
+    /// to those. It stands aside whenever the KERNAL ROM is switched out.
     /// </para>
     /// </remarks>
     public IFileSource? FileSource
