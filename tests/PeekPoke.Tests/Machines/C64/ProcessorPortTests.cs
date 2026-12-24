@@ -70,6 +70,44 @@ public sealed class ProcessorPortTests
         Assert.Equal(0x37, port.Data);
     }
 
+    // Bits 3, 6, and 7 have nothing holding them either way as inputs, so
+    // they stay at whatever they were last driven to.
+    [Theory]
+    [InlineData(0xFF, 0xC8)]
+    [InlineData(0x00, 0x00)]
+    [InlineData(0x80, 0x80)]
+    [InlineData(0x08, 0x08)]
+    public void FloatingLinesKeepWhatTheyWereLastDrivenTo(byte driven, byte held)
+    {
+        var port = new ProcessorPort { Direction = 0xFF, Latch = driven };
+
+        port.Direction = 0x00;
+        port.Latch = (byte)~driven;
+
+        Assert.Equal(held, port.Data & 0xC8);
+    }
+
+    [Fact]
+    public void CassetteMotorLineReadsLowAsAnInput()
+    {
+        var port = new ProcessorPort { Direction = 0xFF, Latch = 0xFF };
+
+        port.Direction = 0x00;
+
+        Assert.Equal(0x00, port.Data & 0x20);
+        Assert.Equal(0xDF, port.Data);
+    }
+
+    [Fact]
+    public void ResetLetsTheFloatingLinesGo()
+    {
+        var port = new ProcessorPort { Direction = 0xFF, Latch = 0xFF };
+
+        port.Reset();
+
+        Assert.Equal(0x17, port.Data);
+    }
+
     [Fact]
     public void CassetteSenseReadsHighWithNoButtonPressed()
     {
