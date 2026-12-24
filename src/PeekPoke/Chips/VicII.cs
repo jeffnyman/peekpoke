@@ -10,7 +10,10 @@ namespace PeekPoke.Chips;
 /// with their borders, eight pixels per cycle, fetching from memory on the
 /// same cycles the real chip does, with all eight sprites on top, and it
 /// holds the CPU off the bus while it fetches a row of text or a sprite's
-/// data. What's left to pin down is alignment finer than a cycle.
+/// data. Where the chip's documentation runs out, the timing here follows
+/// what published test programs measured on real machines. What's still
+/// approximate is how many pixels into a cycle a change to most registers
+/// lands.
 /// </para>
 /// <para>
 /// One thing that's easy to miss: the real chip has no reset pin. Its
@@ -92,6 +95,7 @@ public sealed class VicII
     private const int FirstSpriteColor = 0x27;
 
     private const int SpriteCount = 8;
+    private const int CollisionClearPixels = 12;
 
     // A sprite is 21 lines of three bytes each.
     private const int SpriteDataLength = 63;
@@ -134,6 +138,7 @@ public sealed class VicII
     private int _vmli;
     private bool _displayState;
     private bool _badLinesEnabled;
+    private byte _refresh = 0xFF;
 
     // The pixel pipeline: eight bits of character data on their way out, the
     // color they'll be drawn in, and the next eight bits waiting behind them.
@@ -147,6 +152,14 @@ public sealed class VicII
     private byte _pendingCharacter;
     private byte _pendingColor;
     private bool _pending;
+
+    // What the chip fetched during the cycle whose pixels haven't been
+    // drawn yet.
+    private byte _fetchedData;
+    private byte _fetchedCharacter;
+    private byte _fetchedColor;
+    private bool _fetched;
+    private bool _drawOwed;
 
     // In the multicolor modes pixels are twice as wide and take two bits
     // each. The pair is picked up on every other pixel and held for the one
@@ -163,6 +176,7 @@ public sealed class VicII
 
     // The three bytes of a sprite line as they come in, the same 24 bits on
     // their way out, and the pixel currently showing.
+    private readonly int[] _spriteX = new int[SpriteCount];
     private readonly int[] _spriteFetched = new int[SpriteCount];
     private readonly int[] _spriteShifter = new int[SpriteCount];
     private readonly int[] _spritePixel = new int[SpriteCount];
@@ -172,9 +186,13 @@ public sealed class VicII
     private byte _spriteFetching;
     private byte _spriteShowing;
     private byte _spriteShifting;
+    private byte _spriteFetchComplete;
+    private byte _spriteFrozen;
     private byte _spriteExpandFlop = 0xFF;
     private byte _spriteSpriteCollisions;
     private byte _spriteDataCollisions;
+    private int _spriteSpriteHold;
+    private int _spriteDataHold;
 
     // The two flip-flops that decide where the border is drawn.
     private bool _mainBorder = true;
@@ -239,6 +257,18 @@ public sealed class VicII
     public bool BusAvailable =>
         !(BadLine && _cycle is >= FirstStolenCycle - 4 and < LastStolenCycle) && !SpriteNeedsBus;
 
+    /// <summary>
+    /// The byte the chip itself read from memory in the current cycle.
+    /// </summary>
+    /// <remarks>
+    /// The chip reads something in its half of every cycle, wanted or not:
+    /// picture data, a sprite pointer, a memory refresh, or a throwaway
+    /// read from the top of its window. That byte is left sitting on the
+    /// data bus, and it's what the CPU gets back if it then reads an
+    /// address where nothing answers.
+    /// </remarks>
+    public byte BusData { get; private set; }
+
     /// <summary>How many complete frames the chip has drawn.</summary>
     public long FrameCount { get; private set; }
 
@@ -296,6 +326,16 @@ public sealed class VicII
     /// <summary>Advances the chip by one CPU cycle.</summary>
     public void Tick()
     {
+        // The pixels for a cycle are drawn at the last moment, just before
+        // the next cycle starts. That puts the CPU's turn, which the
+        // machine runs between two ticks, ahead of the pixels that share
+        // its cycle: a register it writes changes those pixels, and a
+        // collision among them is not there yet for it to read.
+        if (_drawOwed)
+        {
+            FinishCycle();
+        }
+
         if (++_cycle == CyclesPerLine)
         {
             _cycle = 0;
@@ -321,6 +361,7 @@ public sealed class VicII
         {
             _vcBase = 0;
             _badLinesEnabled = false;
+            _refresh = 0xFF;
         }
 
         // Whether the display is switched on is decided once per frame, by
@@ -364,11 +405,25 @@ public sealed class VicII
             }
         }
 
-        DrawEightPixels(cycle);
+        _drawOwed = true;
 
+        // What the chip reads in its own half of the cycle. Five cycles of
+        // every line go to keeping the memory chips refreshed, forty to the
+        // picture, sixteen to the sprites, and in the two left over it
+        // reads the top of its window for no reason at all.
         if (cycle is >= 16 and <= 55)
         {
             FetchGraphics();
+            BusData = _fetchedData;
+        }
+        else if (cycle is >= 11 and <= 15)
+        {
+            BusData = _memory.ReadVideo((ushort)(0x3F00 | _refresh));
+            _refresh = (byte)(_refresh - 1);
+        }
+        else if (cycle is 56 or 57)
+        {
+            BusData = _memory.ReadVideo(0x3FFF);
         }
 
         FetchSprite(cycle);
@@ -378,6 +433,27 @@ public sealed class VicII
             _rowCharacters[_vmli] = _memory.ReadVideo((ushort)(VideoMatrixBase | _vc));
             _rowColors[_vmli] = (byte)(_memory.ReadColor((ushort)_vc) & 0x0F);
         }
+    }
+
+    // Draws the current cycle's pixels, then moves what was fetched during
+    // the cycle up to where the next cycle's pixels will find it.
+    private void FinishCycle()
+    {
+        var cycle = _cycle + 1;
+        _drawOwed = false;
+
+        DrawEightPixels(cycle);
+
+        if (_fetched)
+        {
+            _pendingData = _fetchedData;
+            _pendingCharacter = _fetchedCharacter;
+            _pendingColor = _fetchedColor;
+            _pending = true;
+            _fetched = false;
+        }
+
+        LatchSpritePositions();
 
         if (cycle == CyclesPerLine)
         {
@@ -454,19 +530,69 @@ public sealed class VicII
             case 58:
                 for (var sprite = 0; sprite < SpriteCount; sprite++)
                 {
-                    var bit = (byte)(1 << sprite);
                     _spriteMc[sprite] = _spriteMcBase[sprite];
-                    if ((_spriteFetching & bit) == 0)
-                    {
-                        _spriteShowing &= (byte)~bit;
-                    }
-                    else if (_registers[(sprite * 2) + 1] == raster)
-                    {
-                        _spriteShowing |= bit;
-                    }
                 }
 
                 break;
+        }
+    }
+
+    // Decides which sprites are allowed to start drawing. One that has
+    // reached its Y coordinate is let in, and one that has run out of data
+    // is shut out. This happens partway through cycle 58, so it's called
+    // from the middle of drawing that cycle's pixels.
+    private void UpdateSpritesShowing()
+    {
+        var raster = (byte)_line;
+        for (var sprite = 0; sprite < SpriteCount; sprite++)
+        {
+            var bit = (byte)(1 << sprite);
+            if ((_spriteFetching & bit) == 0)
+            {
+                _spriteShowing &= (byte)~bit;
+            }
+            else if (_registers[(sprite * 2) + 1] == raster)
+            {
+                _spriteShowing |= bit;
+            }
+        }
+    }
+
+    // A sprite stands still while the chip is busy with that sprite's own
+    // two cycles. Three pixels into the first of them it freezes: it stops
+    // moving through its data and can't be started, and whatever pixel it
+    // was showing stays put. One pixel before the end of the second it
+    // thaws, and if a new line was fetched, that replaces whatever was
+    // left. A sprite positioned from there on shows the new line on this
+    // same raster line, a line early.
+    private void StepSpriteFetchWindow(int cycle, int pixel)
+    {
+        var slot = (cycle - FirstSpriteCycle + CyclesPerLine) % CyclesPerLine;
+        if (slot >= SpriteCount * 2)
+        {
+            return;
+        }
+
+        var sprite = slot >> 1;
+        var bit = (byte)(1 << sprite);
+
+        if ((slot & 1) == 0)
+        {
+            if (pixel == 3)
+            {
+                _spriteFrozen |= bit;
+            }
+        }
+        else if (pixel == 7)
+        {
+            _spriteFrozen &= (byte)~bit;
+            if ((_spriteFetchComplete & bit) != 0)
+            {
+                _spriteShifter[sprite] = _spriteFetched[sprite];
+                _spritePixel[sprite] = 0;
+                _spriteShifting &= (byte)~bit;
+                _spriteFetchComplete &= (byte)~bit;
+            }
         }
     }
 
@@ -488,20 +614,25 @@ public sealed class VicII
         if ((slot & 1) == 0)
         {
             _spritePointer[sprite] = _memory.ReadVideo((ushort)(VideoMatrixBase | 0x3F8 | sprite));
+            BusData = _spritePointer[sprite];
             if ((_spriteFetching & bit) != 0)
             {
                 _spriteFetched[sprite] = ReadSpriteData(sprite) << 16;
             }
         }
-        else if ((_spriteFetching & bit) != 0)
+        else if ((_spriteFetching & bit) == 0)
         {
-            _spriteFetched[sprite] |= ReadSpriteData(sprite) << 8;
+            BusData = _memory.ReadVideo(0x3FFF);
+        }
+        else
+        {
+            var middle = ReadSpriteData(sprite);
+            BusData = (byte)middle;
+            _spriteFetched[sprite] |= middle << 8;
             _spriteFetched[sprite] |= ReadSpriteData(sprite);
 
             // With all three bytes in, the line is ready to be drawn.
-            _spriteShifter[sprite] = _spriteFetched[sprite];
-            _spritePixel[sprite] = 0;
-            _spriteShifting &= (byte)~bit;
+            _spriteFetchComplete |= bit;
         }
     }
 
@@ -512,8 +643,16 @@ public sealed class VicII
         return data;
     }
 
-    private int SpriteX(int sprite) =>
-        _registers[sprite * 2] | (((_registers[SpriteXHighBits] >> sprite) & 1) << 8);
+    // A new X coordinate takes a cycle to reach the comparison that starts
+    // a sprite drawing, so the comparison works from a copy taken at the
+    // end of each cycle.
+    private void LatchSpritePositions()
+    {
+        for (var sprite = 0; sprite < SpriteCount; sprite++)
+        {
+            _spriteX[sprite] = _registers[sprite * 2] | (((_registers[SpriteXHighBits] >> sprite) & 1) << 8);
+        }
+    }
 
     // Moves every sprite along by one pixel and works out which of them, if
     // any, shows at this spot. Returns that sprite's number, or -1 where no
@@ -528,7 +667,9 @@ public sealed class VicII
         {
             var bit = (byte)(1 << sprite);
 
-            if ((_spriteShowing & bit) != 0 && (_spriteShifting & bit) == 0 && x == SpriteX(sprite))
+            var frozen = (_spriteFrozen & bit) != 0;
+
+            if (!frozen && (_spriteShowing & bit) != 0 && (_spriteShifting & bit) == 0 && x == _spriteX[sprite])
             {
                 _spriteShifting |= bit;
                 _spriteSecondHalfOfPixel[sprite] = false;
@@ -537,6 +678,20 @@ public sealed class VicII
 
             if ((_spriteShifting & bit) == 0)
             {
+                continue;
+            }
+
+            if (frozen)
+            {
+                if (_spritePixel[sprite] != 0)
+                {
+                    solid |= bit;
+                    if (winner < 0)
+                    {
+                        winner = sprite;
+                    }
+                }
+
                 continue;
             }
 
@@ -589,7 +744,7 @@ public sealed class VicII
 
         // Only the first collision since the register was last read raises
         // the interrupt.
-        if ((solid & (solid - 1)) != 0)
+        if ((solid & (solid - 1)) != 0 && _spriteSpriteHold == 0)
         {
             if (_spriteSpriteCollisions == 0)
             {
@@ -599,7 +754,7 @@ public sealed class VicII
             _spriteSpriteCollisions |= (byte)solid;
         }
 
-        if (foreground)
+        if (foreground && _spriteDataHold == 0)
         {
             if (_spriteDataCollisions == 0)
             {
@@ -657,20 +812,20 @@ public sealed class VicII
             var address = Bitmap
                 ? (CharacterBase & 0x2000) | (_vc << 3) | _rc
                 : CharacterBase | (character << 3) | _rc;
-            _pendingData = _memory.ReadVideo((ushort)(address & mask));
-            _pendingCharacter = character;
-            _pendingColor = _rowColors[_vmli];
+            _fetchedData = _memory.ReadVideo((ushort)(address & mask));
+            _fetchedCharacter = character;
+            _fetchedColor = _rowColors[_vmli];
             _vc = (_vc + 1) & 0x3FF;
             _vmli = (_vmli + 1) & 0x3F;
         }
         else
         {
-            _pendingData = _memory.ReadVideo((ushort)mask);
-            _pendingCharacter = 0;
-            _pendingColor = 0;
+            _fetchedData = _memory.ReadVideo((ushort)mask);
+            _fetchedCharacter = 0;
+            _fetchedColor = 0;
         }
 
-        _pending = true;
+        _fetched = true;
     }
 
     private void DrawEightPixels(int cycle)
@@ -731,10 +886,27 @@ public sealed class VicII
             var bit = (_shifter & 0x80) != 0;
             _shifter <<= 1;
 
+            if (pixel == 4 && cycle == FirstSpriteCycle)
+            {
+                UpdateSpritesShowing();
+                spritesActive = (_spriteShowing | _spriteShifting) != 0;
+            }
+
+            if (pixel is 3 or 7)
+            {
+                StepSpriteFetchWindow(cycle, pixel);
+            }
+
             // Sprites carry on off the edges of the picture, where they can
             // still collide, so they're stepped whether or not this pixel
             // ends up in the frame.
             var sprite = spritesActive ? StepSprites(x, IsForeground(bit, _pixelPair)) : -1;
+
+            if ((_spriteSpriteHold | _spriteDataHold) != 0)
+            {
+                _spriteSpriteHold = Math.Max(0, _spriteSpriteHold - 1);
+                _spriteDataHold = Math.Max(0, _spriteDataHold - 1);
+            }
 
             if (!rowVisible)
             {
@@ -873,18 +1045,20 @@ public sealed class VicII
             MemoryPointers => (byte)(_registers[register] | 0x01),
             InterruptLatch => (byte)(_interruptLatch | 0x70 | (IrqLine ? 0x80 : 0x00)),
             InterruptEnable => (byte)(_interruptEnable | 0xF0),
-            SpriteSpriteCollision => TakeCollisions(ref _spriteSpriteCollisions),
-            SpriteDataCollision => TakeCollisions(ref _spriteDataCollisions),
+            SpriteSpriteCollision => TakeCollisions(ref _spriteSpriteCollisions, ref _spriteSpriteHold),
+            SpriteDataCollision => TakeCollisions(ref _spriteDataCollisions, ref _spriteDataHold),
             >= FirstColorRegister => (byte)(_registers[register] | 0xF0),
             _ => _registers[register],
         };
     }
 
-    // Reading a collision register empties it.
-    private static byte TakeCollisions(ref byte collisions)
+    // Reading a collision register empties it, and the chip takes a moment
+    // over that: collisions in the next dozen pixels are lost.
+    private static byte TakeCollisions(ref byte collisions, ref int hold)
     {
         var value = collisions;
         collisions = 0;
+        hold = CollisionClearPixels;
         return value;
     }
 

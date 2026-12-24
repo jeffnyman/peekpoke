@@ -309,6 +309,42 @@ public sealed class Commodore64Tests
         Assert.InRange(without, CyclesPerFrame - 8, CyclesPerFrame + 8);
     }
 
+    // $DE00 is one of the addresses set aside for cartridges. With no
+    // cartridge there, nothing answers a read, and the CPU gets whatever
+    // the video chip left on the bus in its half of the cycle.
+    [Fact]
+    public void ReadingAnAddressWhereNothingAnswersGivesWhatTheVideoChipLastRead()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            0xAD, 0x00, 0xDE,   // LDA $DE00
+            0x85, 0x02,         // STA $02
+            0x4C, 0x05, 0xE0)); // JMP to itself
+
+        // Make everything the chip could be reading at that moment the
+        // same value: the top page of its window, and the sprite pointers.
+        c64.Memory.Ram.Slice(0x3F00, 0x100).Fill(0x5A);
+        c64.Memory.Ram.Slice(0x03F8, 8).Fill(0x5A);
+        c64.Run(30);
+
+        Assert.Equal(0x5A, c64.Memory.Ram[0x02]);
+    }
+
+    [Fact]
+    public void HostCanWatchWritesToTheInputOutputArea()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            0xA9, 0x42,         // LDA #$42
+            0x8D, 0xFF, 0xD7,   // STA $D7FF
+            0x8D, 0x00, 0x20,   // STA $2000
+            0x4C, 0x08, 0xE0)); // JMP to itself
+        var seen = new List<(ushort Address, byte Value)>();
+        c64.Memory.IoWritten = (address, value) => seen.Add((address, value));
+
+        c64.Run(30);
+
+        Assert.Equal([((ushort)0xD7FF, (byte)0x42)], seen);
+    }
+
     // Each sprite costs two cycles a line plus the notice, and with all
     // eight on that comes to 19 cycles on each of a sprite's 21 lines.
     [Fact]

@@ -27,6 +27,10 @@ public sealed class VicIISpriteTests
 
     private const byte SolidCharacter = 2;
 
+    // The raster line that the top row of the frame buffer shows.
+    // The display window's first line is raster line 51.
+    private const int FirstFrameLine = 51 - VicII.DisplayTop;
+
     [Fact]
     public void SpriteIsTwentyFourPixelsWideAndTwentyOneTall()
     {
@@ -445,6 +449,137 @@ public sealed class VicIISpriteTests
         Assert.Equal([], CyclesHeld(vic, line: 142));
     }
 
+    // The CPU gets its turn at the bus before the pixels that share its
+    // cycle are drawn, so a collision among those pixels isn't there for
+    // it to read until the cycle after.
+    [Theory]
+    [InlineData(25, 0x00)]
+    [InlineData(26, 0x03)]
+    public void CollisionCanBeReadTheCycleAfterItsPixelsNotTheSameCycle(int cycleOfTheRead, byte collisions)
+    {
+        var (vic, memory) = Create();
+
+        // X of 88 is the first pixel of cycle 25.
+        ShowSolid(vic, memory, sprite: 0, x: 88, y: 100, color: 7);
+        ShowSolid(vic, memory, sprite: 1, x: 88, y: 100, color: 8);
+        DrawFrames(vic);
+        RunTo(vic, line: 50, cycle: 1);
+        vic.Read(0xD01E);
+
+        RunTo(vic, line: 101, cycle: cycleOfTheRead);
+
+        Assert.Equal(collisions, vic.Read(0xD01E));
+    }
+
+    // Emptying a collision register isn't instant. A collision in the
+    // dozen pixels after the read is lost: it isn't in what was read, and
+    // it isn't there afterwards either. Cycle 23 starts at X of 72.
+    [Theory]
+    [InlineData(71, 0x03, 0x00)]
+    [InlineData(72, 0x00, 0x00)]
+    [InlineData(83, 0x00, 0x00)]
+    [InlineData(84, 0x00, 0x03)]
+    public void CollisionsJustAfterARegisterIsReadAreLost(int x, byte readAtTheTime, byte readLater)
+    {
+        var (vic, memory) = Create();
+        ShowOnePixel(vic, memory, sprite: 0, pixel: 0, x, y: 100);
+        ShowOnePixel(vic, memory, sprite: 1, pixel: 0, x, y: 100);
+        DrawFrames(vic);
+        RunTo(vic, line: 110, cycle: 1);
+        vic.Read(0xD01E);
+
+        RunTo(vic, line: 110, cycle: 23);
+        Assert.Equal(readAtTheTime, vic.Read(0xD01E));
+
+        RunTo(vic, line: 110, cycle: 50);
+        Assert.Equal(readLater, vic.Read(0xD01E));
+    }
+
+    // Cycle 39 draws X of 200 to 207. A new X coordinate written during
+    // cycle 38 is in time to stop a sprite starting at 200. Written during
+    // cycle 39 it's too late, and the sprite is drawn where it was.
+    [Theory]
+    [InlineData(38, 250)]
+    [InlineData(39, 200)]
+    public void NewXCoordinateTakesACycleToCount(int cycleOfTheWrite, int whereTheSpriteIsDrawn)
+    {
+        var (vic, memory) = Create();
+        ShowSolid(vic, memory, sprite: 0, x: 200, y: 100, color: 7);
+        DrawFrames(vic);
+
+        RunTo(vic, line: 110, cycle: cycleOfTheWrite);
+        vic.Write(0xD000, 250);
+        RunTo(vic, line: 111, cycle: 1);
+
+        var row = Row(vic, 0, 110 - FirstFrameLine, VicII.FrameWidth);
+        Assert.Equal(VicII.DisplayLeft + whereTheSpriteIsDrawn - WindowX, Array.IndexOf(row, (byte)7));
+    }
+
+    // While the chip is fetching a sprite's data, that sprite stands
+    // still: whatever pixel it was showing stays on screen. Sprite 0's
+    // data is fetched at the right-hand edge, where X is 355.
+    //
+    // Here sprite 0 has only its 23rd pixel lit and sprite 1 only its
+    // 24th, so they never overlap. But put them where the 23rd pixel is
+    // the one sprite 0 freezes on, and it's still there when sprite 1's
+    // 24th arrives.
+    [Theory]
+    [InlineData(331, 0x00)]
+    [InlineData(332, 0x03)]
+    [InlineData(333, 0x00)]
+    public void SpriteFreezesOnItsCurrentPixelWhileItsOwnDataIsFetched(int x, byte collisions)
+    {
+        var (vic, memory) = Create();
+        ShowOnePixel(vic, memory, sprite: 0, pixel: 22, x, y: 100);
+        ShowOnePixel(vic, memory, sprite: 1, pixel: 23, x, y: 100);
+        DrawFrames(vic);
+        vic.Read(0xD01E);
+
+        DrawFrames(vic);
+
+        Assert.Equal(collisions, vic.Read(0xD01E));
+    }
+
+    // Out past the right-hand edge, a sprite's position decides which side
+    // of its own data fetch it falls on. Before the fetch it shows the
+    // line it was given a raster line ago, as usual. After the fetch it
+    // shows the new line straight away, one raster line early. In between
+    // it shows nothing.
+    //
+    // Two sprites with one lit pixel each, on their last line only, lined
+    // up to collide. They do, as long as both are on the same side. The
+    // numbers are what a real 6569 was measured to do.
+    [Theory]
+    [InlineData(0, 1, 354, true)]
+    [InlineData(0, 1, 355, false)]
+    [InlineData(0, 1, 382, false)]
+    [InlineData(0, 1, 383, true)]
+    [InlineData(1, 2, 355, true)]
+    [InlineData(1, 2, 356, false)]
+    [InlineData(1, 2, 398, false)]
+    [InlineData(1, 2, 399, true)]
+    [InlineData(6, 7, 355, true)]
+    [InlineData(6, 7, 478, false)]
+    [InlineData(6, 7, 479, true)]
+    public void SpritesAtTheRightEdgeDropOutAroundTheirOwnDataFetch(int first, int second, int x, bool collide)
+    {
+        var (vic, memory) = Create();
+        Show(vic, first, x - 1, y: 128, color: 7);
+        Show(vic, second, x, y: 128, color: 8);
+        memory.Video[Pointers + first] = FirstShape;
+        memory.Video[Pointers + second] = FirstShape + 1;
+        memory.Video[Address(FirstShape) + 60] = 0x40;
+        memory.Video[Address(FirstShape + 1) + 60] = 0x80;
+        DrawFrames(vic);
+        RunTo(vic, line: 144, cycle: 1);
+        vic.Read(0xD01E);
+
+        RunTo(vic, line: 160, cycle: 1);
+
+        var expected = collide ? (1 << first) | (1 << second) : 0;
+        Assert.Equal(expected, vic.Read(0xD01E));
+    }
+
     // A chip set up for an empty 40 by 25 text screen, with one made-up
     // solid character for sprites to run into.
     private static (VicII Vic, FakeVicMemory Memory) Create(bool displayOn = true)
@@ -480,6 +615,29 @@ public sealed class VicIISpriteTests
         Show(vic, sprite, x, y, color);
         memory.Video[Pointers + sprite] = (byte)(FirstShape + 8 + sprite);
         Array.Fill(memory.Video, (byte)0xFF, Address(FirstShape + 8 + sprite), 63);
+    }
+
+    // Gives the sprite a shape block of its own with one pixel lit, the
+    // same one on every line.
+    private static void ShowOnePixel(VicII vic, FakeVicMemory memory, int sprite, int pixel, int x, int y)
+    {
+        Show(vic, sprite, x, y, color: (byte)(7 + sprite));
+        memory.Video[Pointers + sprite] = (byte)(FirstShape + 8 + sprite);
+        for (var line = 0; line < 21; line++)
+        {
+            memory.Video[Address(FirstShape + 8 + sprite) + (line * 3) + (pixel / 8)] = (byte)(0x80 >> (pixel % 8));
+        }
+    }
+
+    // Runs until the chip has just begun the given cycle of the given
+    // line, with cycles numbered from 1 as the chip's documentation does.
+    // What a test does next is what the CPU would do in that cycle.
+    private static void RunTo(VicII vic, int line, int cycle)
+    {
+        while (vic.RasterLine != line || vic.RasterCycle != cycle - 1)
+        {
+            vic.Tick();
+        }
     }
 
     // Two frames: the first may have been joined partway down, so it's the
