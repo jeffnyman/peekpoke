@@ -35,7 +35,9 @@ That drops everything into `testdata/`, which git ignores. If you skip this step
 
 The CPU test data comes from the [SingleStepTests](https://github.com/SingleStepTests/65x02) project.
 
-A few tests boot the machine with the original Commodore ROMs. Those aren't in the repo either, for a different reason: they're under copyright. If you have the BASIC, KERNAL, and character ROM images, drop them into a `roms/` directory at the top of the repo, which git also ignores, or point the `PEEKPOKE_ROMS` environment variable at wherever you keep them. Without them, those tests are skipped. CI never has them, so those tests only ever run on a developer's machine.
+The same script fetches Wolfgang Lorenz's C64 emulator test suite, which is public domain: a couple of hundred small programs, written and checked on a real C64, that each test one detail of the machine. They're how I know the interrupt timing and the CIA timers match real hardware and not just my reading of the documentation. The part of the suite that covers the machine and its timing runs with everything else. The part that grinds through every opcode takes a good while longer, so it only runs if you set `PEEKPOKE_SLOW_TESTS=1`.
+
+A few tests boot the machine with the original Commodore ROMs, and the Lorenz suite is among them, since its programs lean on the KERNAL and BASIC to print and load. Those aren't in the repo either, for a different reason: they're under copyright. If you have the BASIC, KERNAL, and character ROM images, drop them into a `roms/` directory at the top of the repo, which git also ignores, or point the `PEEKPOKE_ROMS` environment variable at wherever you keep them. Without them, those tests are skipped. CI never has them, so those tests only ever run on a developer's machine.
 
 ## License
 

@@ -276,6 +276,58 @@ public sealed class Mos6502InterruptTests
         Assert.Equal(NmiHandler + 2, cpu.PC);
     }
 
+    // The vector is picked as the status is pushed, on the fifth cycle, from
+    // what the CPU had seen by the end of the fourth. The line here is
+    // raised going into a cycle and noticed at the end of it.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    public void NmiNoticedByTheFourthCycleOfBrkTakesOverItsVector(int cyclesBeforeNmi)
+    {
+        var (cpu, _) = Start(0x00, Nop); // BRK
+
+        for (var cycle = 0; cycle < cyclesBeforeNmi; cycle++)
+        {
+            cpu.Tick();
+        }
+
+        cpu.NmiLine = true;
+        RunToBoundary(cpu);
+
+        Assert.Equal(NmiHandler, cpu.PC);
+    }
+
+    [Theory]
+    [InlineData(4)]
+    [InlineData(5)]
+    [InlineData(6)]
+    public void NmiNoticedAnyLaterWaitsUntilBrkHasReachedItsOwnHandler(int cyclesBeforeNmi)
+    {
+        var (cpu, bus) = Start(0x00, Nop); // BRK
+
+        for (var cycle = 0; cycle < cyclesBeforeNmi; cycle++)
+        {
+            cpu.Tick();
+        }
+
+        cpu.NmiLine = true;
+        RunToBoundary(cpu);
+
+        // BRK finishes as itself and its handler gets one instruction in.
+        Assert.Equal(IrqHandler, cpu.PC);
+
+        RunToBoundary(cpu);
+        RunToBoundary(cpu);
+
+        // Then the NMI, which interrupted the handler, not the BRK: the
+        // return address is inside the handler and break isn't set.
+        Assert.Equal(NmiHandler, cpu.PC);
+        Assert.Equal(0xD0, bus.Memory[0x01FA]);
+        Assert.Equal(0x01, bus.Memory[0x01F9]);
+        Assert.Equal(0, bus.Memory[0x01F8] & FlagBreak);
+    }
+
     [Fact]
     public void BrkOnItsOwnGoesThroughTheIrqVectorWithBreakSet()
     {

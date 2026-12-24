@@ -25,29 +25,61 @@ public sealed class ProcessorPort
     // on the deck is pressed.
     private const byte PulledHigh = 0b0001_0111;
 
+    // Lines with nothing holding them either way when they're inputs: the
+    // cassette write line and the two bits that aren't connected at all.
+    private const byte Floating = 0b1100_1000;
+
+    private byte _direction;
+    private byte _latch;
+
+    // What each floating line was last driven to as an output.
+    private byte _held;
+
     /// <summary>
     /// The data direction register, at $0000. A set bit makes that line an
     /// output; a clear bit makes it an input.
     /// </summary>
-    public byte Direction { get; set; }
+    public byte Direction
+    {
+        get => _direction;
+        set
+        {
+            _direction = value;
+            Drive();
+        }
+    }
 
     /// <summary>
     /// The output latch behind $0001: the value last written, whether or not
     /// each line is currently driving it out.
     /// </summary>
-    public byte Latch { get; set; }
+    public byte Latch
+    {
+        get => _latch;
+        set
+        {
+            _latch = value;
+            Drive();
+        }
+    }
 
     /// <summary>
     /// What reading $0001 gives back: the latch for lines that are outputs,
     /// and the state of the pin for lines that are inputs.
     /// </summary>
     /// <remarks>
-    /// Bits 6 and 7 aren't connected to anything on a 6510. As inputs they
-    /// read as zero here. On a real chip, a bit that has just been switched
-    /// from output to input holds its old value for a moment before fading
-    /// to zero. That brief hold isn't modeled.
+    /// <para>
+    /// Bits 6 and 7 aren't connected to anything on a 6510, and bit 3 has
+    /// nothing pulling it either way. Switch one of those from output to
+    /// input and the pin keeps the charge it had, so it goes on reading as
+    /// whatever it was last driven to. On a real chip that charge leaks away
+    /// after a moment. Here it lasts until the next reset.
+    /// </para>
+    /// <para>
+    /// Bit 5, the cassette motor line, reads low as an input.
+    /// </para>
     /// </remarks>
-    public byte Data => (byte)((Latch & Direction) | (PulledHigh & ~Direction));
+    public byte Data => (byte)((Latch & Direction) | ((PulledHigh | (_held & Floating)) & ~Direction));
 
     /// <summary>
     /// The LORAM line. When low, the BASIC ROM is switched out.
@@ -72,7 +104,10 @@ public sealed class ProcessorPort
     /// </summary>
     public void Reset()
     {
-        Direction = 0;
-        Latch = 0;
+        _direction = 0;
+        _latch = 0;
+        _held = 0;
     }
+
+    private void Drive() => _held = (byte)((_held & ~_direction) | (_latch & _direction));
 }

@@ -114,6 +114,169 @@ public sealed class CiaTests
     }
 
     [Fact]
+    public void RunningTimerNeverShowsZero()
+    {
+        var cia = TimerALoadedWith(0x0002);
+        cia.Write(ControlA, 0x01);
+        Run(cia, 2);
+
+        var seen = new List<int>();
+        for (var cycle = 0; cycle < 9; cycle++)
+        {
+            cia.Tick();
+            seen.Add(TimerA(cia));
+        }
+
+        // Reaching zero and reloading happen in the same cycle, and the
+        // counter then holds for one cycle before counting again.
+        Assert.Equal([1, 2, 2, 1, 2, 2, 1, 2, 2], seen);
+    }
+
+    // What the counter does in each of the four cycles after a write to the
+    // control register, for every change that matters. This is the table
+    // published with the Lorenz test suite, measured on a real chip.
+    [Theory]
+    [InlineData(0x00, 0x01, "keep keep count count")]
+    [InlineData(0x00, 0x10, "keep load keep keep")]
+    [InlineData(0x00, 0x11, "keep load keep count")]
+    [InlineData(0x01, 0x11, "count load keep count")]
+    [InlineData(0x01, 0x10, "count load keep keep")]
+    [InlineData(0x01, 0x00, "count count keep keep")]
+    public void ControlRegisterWritesTakeHoldInStages(byte before, byte after, string expected)
+    {
+        const int Reloaded = 0x0080;
+        var cia = new Cia();
+        cia.Write(TimerBLow, 0x40);
+        cia.Write(TimerBHigh, 0x00);
+        Run(cia, 2);
+        cia.Write(ControlB, before);
+        Run(cia, 10);
+
+        // Changing the low byte of the latch doesn't load anything, so a
+        // load from here on is easy to tell from a count.
+        cia.Write(TimerBLow, Reloaded);
+        cia.Write(ControlB, after);
+
+        var steps = new List<string>();
+        var last = TimerB(cia);
+        for (var cycle = 0; cycle < 4; cycle++)
+        {
+            cia.Tick();
+            var now = TimerB(cia);
+            steps.Add(now == last ? "keep" : now == Reloaded ? "load" : now == last - 1 ? "count" : $"?{now:X4}");
+            last = now;
+        }
+
+        Assert.Equal(expected, string.Join(' ', steps));
+    }
+
+    [Fact]
+    public void LatchWrittenInTheSameCycleAsAReloadGoesStraightIntoTheCounter()
+    {
+        var cia = TimerALoadedWith(0x0002);
+        cia.Write(ControlA, 0x01);
+        Run(cia, 4);
+
+        // The timer has just run out and reloaded with 2.
+        cia.Write(TimerALow, 0x30);
+
+        Assert.Equal(0x0030, TimerA(cia));
+    }
+
+    [Fact]
+    public void LatchWrittenAtAnyOtherTimeWaitsForTheNextReload()
+    {
+        var cia = TimerALoadedWith(0x0005);
+        cia.Write(ControlA, 0x01);
+        Run(cia, 3);
+
+        cia.Write(TimerALow, 0x30);
+
+        Assert.Equal(0x0004, TimerA(cia));
+    }
+
+    // One-shot mode goes by the control bit as it is now or as it was a
+    // cycle ago. So switching it on works right up to the last moment, and
+    // switching it off has to be done a cycle earlier than that.
+    [Theory]
+    [InlineData(0x09, 3, true)]
+    [InlineData(0x09, 4, false)]
+    [InlineData(0x01, 2, false)]
+    [InlineData(0x01, 3, true)]
+    public void OneShotBitIsReadACycleLate(byte written, int cyclesAfterStart, bool stops)
+    {
+        // Loaded with 2, this timer runs out on the fourth cycle after it's
+        // started.
+        var cia = TimerALoadedWith(0x0002);
+        cia.Write(ControlA, (byte)(written ^ 0x08));
+        Run(cia, cyclesAfterStart);
+
+        cia.Write(ControlA, written);
+        Run(cia, 5 - cyclesAfterStart);
+
+        Assert.Equal(stops, (cia.Read(ControlA) & 0x01) == 0);
+    }
+
+    [Fact]
+    public void TimerPulsesItsPortBPinForOneCycleWhenItRunsOut()
+    {
+        var cia = TimerALoadedWith(0x0002);
+        cia.Write(ControlA, 0x03);
+        Run(cia, 3);
+
+        Assert.Equal(0x00, cia.Read(PortB) & 0x40);
+
+        cia.Tick();
+
+        Assert.Equal(0x40, cia.Read(PortB) & 0x40);
+
+        cia.Tick();
+
+        Assert.Equal(0x00, cia.Read(PortB) & 0x40);
+    }
+
+    [Fact]
+    public void TimerCanFlipItsPortBPinEachTimeItRunsOut()
+    {
+        var cia = new Cia();
+        cia.Write(TimerBLow, 0x02);
+        cia.Write(TimerBHigh, 0x00);
+        Run(cia, 2);
+
+        // Starting the timer sets the pin high.
+        cia.Write(ControlB, 0x07);
+        Run(cia, 3);
+
+        Assert.Equal(0x80, cia.Read(PortB) & 0x80);
+
+        cia.Tick();
+
+        Assert.Equal(0x00, cia.Read(PortB) & 0x80);
+
+        Run(cia, 3);
+
+        Assert.Equal(0x80, cia.Read(PortB) & 0x80);
+    }
+
+    [Fact]
+    public void TimerTakesOverItsPinWhateverTheDirectionRegisterSays()
+    {
+        var cia = new Cia();
+        cia.Write(DirectionB, 0xFF);
+        cia.Write(PortB, 0xFF);
+
+        // Pulse mode with the timer stopped holds the pin low, even though
+        // the port's own data says high.
+        cia.Write(ControlA, 0x02);
+
+        Assert.Equal(0xBF, cia.PortBOutput);
+
+        cia.Write(ControlA, 0x00);
+
+        Assert.Equal(0xFF, cia.PortBOutput);
+    }
+
+    [Fact]
     public void StoppedTimerCountsTwoMoreCyclesBeforeItHolds()
     {
         var cia = TimerALoadedWith(0x0100);
@@ -178,7 +341,7 @@ public sealed class CiaTests
         // Still counting down from the old value.
         Assert.Equal(0x0001, TimerA(cia));
 
-        Run(cia, 2);
+        cia.Tick();
 
         Assert.Equal(0x0020, TimerA(cia));
     }
@@ -273,10 +436,10 @@ public sealed class CiaTests
         var cia = TimerALoadedWith(0x0002);
         cia.Write(Interrupts, 0x81);
 
-        // Two cycles to get going, two counts down to zero, and the fifth
-        // cycle is the one where it runs out.
+        // Two cycles to get going, one count from 2 down to 1, and on the
+        // fourth cycle it reaches zero and runs out on the spot.
         cia.Write(ControlA, 0x01);
-        Run(cia, 5);
+        Run(cia, 4);
 
         Assert.False(cia.InterruptLine);
 
@@ -319,12 +482,32 @@ public sealed class CiaTests
         Run(cia, 10);
 
         cia.Write(Interrupts, 0x81);
+        cia.Tick();
 
+        // A write lands after the chip has done its work for the cycle, so
+        // it takes one cycle longer to reach the pin than a timer does.
         Assert.False(cia.InterruptLine);
 
         cia.Tick();
 
         Assert.True(cia.InterruptLine);
+    }
+
+    [Fact]
+    public void ReadingTheInterruptRegisterJustAsTheFlagGoesUpCallsOffTheInterrupt()
+    {
+        var cia = TimerALoadedWith(0x0002);
+        cia.Write(Interrupts, 0x81);
+        cia.Write(ControlA, 0x09);
+        Run(cia, 4);
+
+        // The flag is up but the pin hasn't followed yet. Reading now gets
+        // the flag without the top bit, and the pin never moves.
+        Assert.Equal(0x01, cia.Read(Interrupts));
+
+        Run(cia, 10);
+
+        Assert.False(cia.InterruptLine);
     }
 
     [Fact]
@@ -463,12 +646,12 @@ public sealed class CiaTests
         cia.Write(Interrupts, 0x84);
 
         TickClock(cia, 12);
-        cia.Tick();
+        Run(cia, 2);
 
         Assert.False(cia.InterruptLine);
 
         TickClock(cia, 6);
-        cia.Tick();
+        Run(cia, 2);
 
         Assert.True(cia.InterruptLine);
         Assert.Equal(0x84, cia.Read(Interrupts));
