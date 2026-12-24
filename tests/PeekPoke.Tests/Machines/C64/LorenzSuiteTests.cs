@@ -30,6 +30,8 @@ public sealed class LorenzSuiteTests
     // is a little over a minute on a real machine.
     private const long Budget = 80_000_000;
 
+    private const string TypedName = "*";
+
     // The programs are named here, not discovered on disk, on purpose. If
     // one went missing from the download, a test should fail, not quietly
     // get shorter.
@@ -119,7 +121,7 @@ public sealed class LorenzSuiteTests
             c64.Run(10_000);
         }
 
-        Typist.Type(c64, "LOAD\"*\",8\n");
+        Typist.Type(c64, $"LOAD\"{TypedName}\",8\n");
         c64.Run(200_000);
         Typist.Type(c64, "RUN\n");
 
@@ -136,6 +138,14 @@ public sealed class LorenzSuiteTests
             c64.Run(20_000);
         }
 
+        // Each program sets the next one's name by writing it straight into
+        // the KERNAL's variables. Being asked for the name that was typed
+        // would mean the load was seen but the name wasn't.
+        if (chain.NextName == TypedName)
+        {
+            return "The program went on to load the next one, but the name it asked for never arrived.";
+        }
+
         return null;
     }
 
@@ -145,7 +155,9 @@ public sealed class LorenzSuiteTests
     {
         private bool _served;
 
-        public bool AskedForTheNext { get; private set; }
+        public bool AskedForTheNext => NextName is not null;
+
+        public string? NextName { get; private set; }
 
         public PrgFile? Find(ReadOnlySpan<byte> name)
         {
@@ -155,7 +167,7 @@ public sealed class LorenzSuiteTests
                 return program;
             }
 
-            AskedForTheNext = true;
+            NextName = System.Text.Encoding.ASCII.GetString(name);
             return null;
         }
     }

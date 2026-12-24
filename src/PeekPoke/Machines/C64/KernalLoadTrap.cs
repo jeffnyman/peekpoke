@@ -10,28 +10,35 @@ namespace PeekPoke.Machines.C64;
 /// <remarks>
 /// <para>
 /// The KERNAL publishes a table of entry points at the top of memory, and
-/// that table is its contract with the outside world. Loading a file takes
-/// three calls: SETLFS at $FFBA to say which device, SETNAM at $FFBD to say
-/// which file, and LOAD at $FFD5 to do it. Everything goes in and comes out
-/// through CPU registers.
+/// that table is its contract with the outside world. LOAD is the one at
+/// $FFD5. This watches for the CPU arriving there, and if the load is from
+/// a device it's standing in for, it does the load itself and returns to
+/// the caller as the KERNAL would have.
 /// </para>
 /// <para>
-/// This watches the CPU arrive at those three addresses. For the first two
-/// it only takes note of the registers and lets the KERNAL carry on. For
-/// LOAD, if the device is one it's standing in for, it does the load itself
-/// and returns to the caller as the KERNAL would have.
+/// Which file and which device aren't passed to LOAD. A program sets them
+/// up beforehand, and the KERNAL keeps them in five fixed places near the
+/// bottom of memory. The well-behaved way to set them is to call SETLFS and
+/// SETNAM. But those places are in every published memory map of the
+/// machine, and plenty of programs skip the calls and write to them
+/// directly. So that's where this reads them from, at the moment of the
+/// load, which gets the right answer however they were set.
 /// </para>
 /// <para>
-/// It never looks at anything inside the KERNAL: not its code, and not
-/// where it keeps its notes in memory. That means it works the same with
-/// any KERNAL that honors the published table.
+/// That makes those five locations, along with the LOAD entry point, the
+/// whole of what this needs from a KERNAL. It never looks at the KERNAL's
+/// code or at any other address inside the ROM.
 /// </para>
 /// </remarks>
 internal sealed class KernalLoadTrap
 {
-    private const ushort SetLfs = 0xFFBA;
-    private const ushort SetNam = 0xFFBD;
     private const ushort Load = 0xFFD5;
+
+    // Where the KERNAL keeps what SETNAM and SETLFS were told.
+    private const int NameLength = 0xB7;
+    private const int SecondaryAddress = 0xB9;
+    private const int Device = 0xBA;
+    private const int NameAddress = 0xBB;
 
     private const byte DiskDevice = 8;
     private const byte FileNotFound = 4;
@@ -39,11 +46,6 @@ internal sealed class KernalLoadTrap
 
     private readonly Mos6502 _cpu;
     private readonly C64Memory _memory;
-
-    private byte _device;
-    private byte _secondaryAddress;
-    private byte _nameLength;
-    private ushort _nameAddress;
 
     public KernalLoadTrap(Mos6502 cpu, C64Memory memory)
     {
@@ -54,40 +56,29 @@ internal sealed class KernalLoadTrap
     public IFileSource? Source { get; set; }
 
     // Called before each CPU cycle. Only acts when the CPU is about to
-    // start an instruction at one of the three entry points, with the
-    // KERNAL actually switched in. A program that has put RAM there is
-    // running its own code, and that's none of this trap's business.
+    // start an instruction at the LOAD entry point, with the KERNAL
+    // actually switched in. A program that has put RAM there is running its
+    // own code, and that's none of this trap's business.
     public void Check()
     {
-        if (_cpu.PC < SetLfs || !_cpu.AtInstructionBoundary || !_memory.Port.HiRam)
+        if (_cpu.PC != Load || Source is null || !_cpu.AtInstructionBoundary || !_memory.Port.HiRam)
         {
             return;
         }
 
-        switch (_cpu.PC)
+        if (_memory.Ram[Device] == DiskDevice)
         {
-            case SetLfs:
-                _device = _cpu.X;
-                _secondaryAddress = _cpu.Y;
-                break;
-
-            case SetNam:
-                _nameLength = _cpu.A;
-                _nameAddress = (ushort)(_cpu.X | (_cpu.Y << 8));
-                break;
-
-            case Load when Source is not null && _device == DiskDevice:
-                LoadFile(Source);
-                break;
+            LoadFile(Source);
         }
     }
 
     private void LoadFile(IFileSource source)
     {
-        var name = new byte[_nameLength];
+        var nameAddress = _memory.Ram[NameAddress] | (_memory.Ram[NameAddress + 1] << 8);
+        var name = new byte[_memory.Ram[NameLength]];
         for (var index = 0; index < name.Length; index++)
         {
-            name[index] = _memory.Ram[(ushort)(_nameAddress + index)];
+            name[index] = _memory.Ram[(ushort)(nameAddress + index)];
         }
 
         var file = source.Find(name);
@@ -104,7 +95,7 @@ internal sealed class KernalLoadTrap
         // A secondary address of zero means "put it where I say", and the
         // caller says in X and Y. Anything else means "put it where the
         // file says".
-        var start = _secondaryAddress == 0
+        var start = _memory.Ram[SecondaryAddress] == 0
             ? (ushort)(_cpu.X | (_cpu.Y << 8))
             : file.LoadAddress;
 
