@@ -58,6 +58,39 @@ public sealed class TypingTests
             Screen.AllRows(c64.Memory).Skip(9).Take(6));
     }
 
+    // The way everybody's first sprite got made: fill the cassette buffer
+    // with a solid block, point sprite 0 at it, and switch it on.
+    [Fact]
+    public void SpriteCanBeSwitchedOnFromBasic()
+    {
+        const byte Yellow = 7;
+        var c64 = Booted();
+
+        Typist.Type(c64, "FOR I=832 TO 894:POKE I,255:NEXT\n");
+        c64.Run(1_000_000);
+        Typist.Type(c64, "POKE 2040,13:POKE 53287,7\n");
+        Typist.Type(c64, "POKE 53248,200:POKE 53249,200:POKE 53269,1\n");
+        c64.Run(200_000);
+        c64.RunFrame();
+        c64.RunFrame();
+
+        var frame = c64.Vic.Frame;
+        var left = PeekPoke.Chips.VicII.DisplayLeft + 200 - 24;
+        var top = PeekPoke.Chips.VicII.DisplayTop + 200 - 50;
+        var lit = 0;
+        foreach (var pixel in frame)
+        {
+            if (pixel == Yellow)
+            {
+                lit++;
+            }
+        }
+
+        Assert.Equal(24 * 21, lit);
+        Assert.Equal(Yellow, frame[(top * PeekPoke.Chips.VicII.FrameWidth) + left]);
+        Assert.Equal(Yellow, frame[((top + 20) * PeekPoke.Chips.VicII.FrameWidth) + left + 23]);
+    }
+
     [Fact]
     public void DeleteKeyRubsOutTheLastCharacter()
     {

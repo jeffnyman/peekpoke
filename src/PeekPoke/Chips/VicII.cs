@@ -8,8 +8,9 @@ namespace PeekPoke.Chips;
 /// This is still an early version. It keeps the raster beam moving, raises
 /// the raster interrupt, and draws all of the chip's text and bitmap modes
 /// with their borders, eight pixels per cycle, fetching from memory on the
-/// same cycles the real chip does, and it holds the CPU off the bus while
-/// it fetches a row of text. It doesn't know sprites yet.
+/// same cycles the real chip does, with all eight sprites on top, and it
+/// holds the CPU off the bus while it fetches a row of text or a sprite's
+/// data. What's left to pin down is alignment finer than a cycle.
 /// </para>
 /// <para>
 /// One thing that's easy to miss: the real chip has no reset pin. Its
@@ -69,20 +70,39 @@ public sealed class VicII
     private const int RegisterCount = 0x40;
     private const int FirstUnusedRegister = 0x2F;
 
+    private const int SpriteXHighBits = 0x10;
     private const int ControlRegister1 = 0x11;
     private const int Raster = 0x12;
     private const int LightPenX = 0x13;
     private const int LightPenY = 0x14;
+    private const int SpriteEnable = 0x15;
     private const int ControlRegister2 = 0x16;
+    private const int SpriteExpandY = 0x17;
     private const int MemoryPointers = 0x18;
     private const int InterruptLatch = 0x19;
     private const int InterruptEnable = 0x1A;
+    private const int SpriteBehindGraphics = 0x1B;
+    private const int SpriteMulticolor = 0x1C;
+    private const int SpriteExpandX = 0x1D;
     private const int SpriteSpriteCollision = 0x1E;
     private const int SpriteDataCollision = 0x1F;
     private const int FirstColorRegister = 0x20;
     private const int BackgroundColor = 0x21;
+    private const int SpriteSharedColor = 0x25;
+    private const int FirstSpriteColor = 0x27;
+
+    private const int SpriteCount = 8;
+
+    // A sprite is 21 lines of three bytes each.
+    private const int SpriteDataLength = 63;
+
+    // Each sprite gets two cycles in a row for its fetches, starting with
+    // sprite 0 at cycle 58 and running on around the end of the line.
+    private const int FirstSpriteCycle = 58;
 
     private const byte RasterInterrupt = 0x01;
+    private const byte SpriteDataInterrupt = 0x02;
+    private const byte SpriteSpriteInterrupt = 0x04;
     private const byte InterruptSources = 0x0F;
 
     private readonly byte[] _registers = new byte[RegisterCount];
@@ -133,6 +153,28 @@ public sealed class VicII
     // in between.
     private int _pixelPair;
     private bool _secondHalfOfPair;
+
+    // The sprites. The flags are one bit per sprite. MC and MCBASE are the
+    // documentation's names again: MC walks through a sprite's 63 bytes as
+    // they're fetched, and MCBASE remembers where the current line started.
+    private readonly int[] _spriteMc = new int[SpriteCount];
+    private readonly int[] _spriteMcBase = new int[SpriteCount];
+    private readonly byte[] _spritePointer = new byte[SpriteCount];
+
+    // The three bytes of a sprite line as they come in, the same 24 bits on
+    // their way out, and the pixel currently showing.
+    private readonly int[] _spriteFetched = new int[SpriteCount];
+    private readonly int[] _spriteShifter = new int[SpriteCount];
+    private readonly int[] _spritePixel = new int[SpriteCount];
+    private readonly bool[] _spriteSecondHalfOfPixel = new bool[SpriteCount];
+    private readonly bool[] _spriteSecondHalfOfPair = new bool[SpriteCount];
+
+    private byte _spriteFetching;
+    private byte _spriteShowing;
+    private byte _spriteShifting;
+    private byte _spriteExpandFlop = 0xFF;
+    private byte _spriteSpriteCollisions;
+    private byte _spriteDataCollisions;
 
     // The two flip-flops that decide where the border is drawn.
     private bool _mainBorder = true;
@@ -189,8 +231,13 @@ public sealed class VicII
     /// notice the CPU needs to finish any writes it has underway. All told
     /// the CPU can lose up to 43 of the line's 63 cycles.
     /// </para>
+    /// <para>
+    /// Sprites cost the CPU too. Each one that's being drawn takes two
+    /// cycles per line for its data, with the same three cycles of notice.
+    /// </para>
     /// </remarks>
-    public bool BusAvailable => !(BadLine && _cycle is >= FirstStolenCycle - 4 and < LastStolenCycle);
+    public bool BusAvailable =>
+        !(BadLine && _cycle is >= FirstStolenCycle - 4 and < LastStolenCycle) && !SpriteNeedsBus;
 
     /// <summary>How many complete frames the chip has drawn.</summary>
     public long FrameCount { get; private set; }
@@ -217,6 +264,34 @@ public sealed class VicII
     // where exactly that falls depends on the vertical scroll.
     private bool BadLine =>
         _badLinesEnabled && _line >= FirstBadLine && _line <= LastBadLine && (_line & 0x07) == YScroll;
+
+    private bool SpriteNeedsBus
+    {
+        get
+        {
+            if (_spriteFetching == 0)
+            {
+                return false;
+            }
+
+            for (var sprite = 0; sprite < SpriteCount; sprite++)
+            {
+                if ((_spriteFetching & (1 << sprite)) == 0)
+                {
+                    continue;
+                }
+
+                // Three cycles of notice, then the sprite's two.
+                var first = (FirstSpriteCycle - 1 + (sprite * 2)) % CyclesPerLine;
+                if ((_cycle - first + 3 + CyclesPerLine) % CyclesPerLine < 5)
+                {
+                    return true;
+                }
+            }
+
+            return false;
+        }
+    }
 
     /// <summary>Advances the chip by one CPU cycle.</summary>
     public void Tick()
@@ -271,6 +346,8 @@ public sealed class VicII
             }
         }
 
+        UpdateSprites(cycle);
+
         if (cycle == 58)
         {
             // After the eighth line of a text row, the row is finished and
@@ -294,6 +371,8 @@ public sealed class VicII
             FetchGraphics();
         }
 
+        FetchSprite(cycle);
+
         if (cycle is >= FirstStolenCycle and <= LastStolenCycle && badLine)
         {
             _rowCharacters[_vmli] = _memory.ReadVideo((ushort)(VideoMatrixBase | _vc));
@@ -304,6 +383,255 @@ public sealed class VicII
         {
             UpdateVerticalBorder();
         }
+    }
+
+    // The bookkeeping that decides, line by line, which sprites are being
+    // fetched and shown, and how far through its data each one is.
+    private void UpdateSprites(int cycle)
+    {
+        var raster = (byte)_line;
+
+        switch (cycle)
+        {
+            // MCBASE moves on by three, in two steps, once a line's worth
+            // of data has been used. A sprite stretched vertically skips
+            // this on alternate lines, so that each line is shown twice.
+            case 15:
+                for (var sprite = 0; sprite < SpriteCount; sprite++)
+                {
+                    if ((_spriteExpandFlop & (1 << sprite)) != 0)
+                    {
+                        _spriteMcBase[sprite] = (_spriteMcBase[sprite] + 2) & 0x3F;
+                    }
+                }
+
+                break;
+
+            case 16:
+                for (var sprite = 0; sprite < SpriteCount; sprite++)
+                {
+                    if ((_spriteExpandFlop & (1 << sprite)) != 0)
+                    {
+                        _spriteMcBase[sprite] = (_spriteMcBase[sprite] + 1) & 0x3F;
+                    }
+
+                    if (_spriteMcBase[sprite] == SpriteDataLength)
+                    {
+                        _spriteFetching &= (byte)~(1 << sprite);
+                    }
+                }
+
+                break;
+
+            // A sprite starts when the beam reaches its Y coordinate. The
+            // chip looks twice, in this cycle and the next.
+            case 55:
+            case 56:
+                if (cycle == 55)
+                {
+                    _spriteExpandFlop ^= _registers[SpriteExpandY];
+                    _spriteExpandFlop |= (byte)~_registers[SpriteExpandY];
+                }
+
+                for (var sprite = 0; sprite < SpriteCount; sprite++)
+                {
+                    var bit = (byte)(1 << sprite);
+                    if ((_registers[SpriteEnable] & bit) != 0
+                        && _registers[(sprite * 2) + 1] == raster
+                        && (_spriteFetching & bit) == 0)
+                    {
+                        _spriteFetching |= bit;
+                        _spriteMcBase[sprite] = 0;
+                        if ((_registers[SpriteExpandY] & bit) != 0)
+                        {
+                            _spriteExpandFlop &= (byte)~bit;
+                        }
+                    }
+                }
+
+                break;
+
+            case 58:
+                for (var sprite = 0; sprite < SpriteCount; sprite++)
+                {
+                    var bit = (byte)(1 << sprite);
+                    _spriteMc[sprite] = _spriteMcBase[sprite];
+                    if ((_spriteFetching & bit) == 0)
+                    {
+                        _spriteShowing &= (byte)~bit;
+                    }
+                    else if (_registers[(sprite * 2) + 1] == raster)
+                    {
+                        _spriteShowing |= bit;
+                    }
+                }
+
+                break;
+        }
+    }
+
+    // Each sprite has two cycles of the line to itself. In the first the
+    // chip reads the sprite's pointer, which says where its shape is, and
+    // then the first byte of this line of the shape. In the second it reads
+    // the other two bytes.
+    private void FetchSprite(int cycle)
+    {
+        var slot = (cycle - FirstSpriteCycle + CyclesPerLine) % CyclesPerLine;
+        if (slot >= SpriteCount * 2)
+        {
+            return;
+        }
+
+        var sprite = slot >> 1;
+        var bit = (byte)(1 << sprite);
+
+        if ((slot & 1) == 0)
+        {
+            _spritePointer[sprite] = _memory.ReadVideo((ushort)(VideoMatrixBase | 0x3F8 | sprite));
+            if ((_spriteFetching & bit) != 0)
+            {
+                _spriteFetched[sprite] = ReadSpriteData(sprite) << 16;
+            }
+        }
+        else if ((_spriteFetching & bit) != 0)
+        {
+            _spriteFetched[sprite] |= ReadSpriteData(sprite) << 8;
+            _spriteFetched[sprite] |= ReadSpriteData(sprite);
+
+            // With all three bytes in, the line is ready to be drawn.
+            _spriteShifter[sprite] = _spriteFetched[sprite];
+            _spritePixel[sprite] = 0;
+            _spriteShifting &= (byte)~bit;
+        }
+    }
+
+    private int ReadSpriteData(int sprite)
+    {
+        var data = _memory.ReadVideo((ushort)((_spritePointer[sprite] << 6) | _spriteMc[sprite]));
+        _spriteMc[sprite] = (_spriteMc[sprite] + 1) & 0x3F;
+        return data;
+    }
+
+    private int SpriteX(int sprite) =>
+        _registers[sprite * 2] | (((_registers[SpriteXHighBits] >> sprite) & 1) << 8);
+
+    // Moves every sprite along by one pixel and works out which of them, if
+    // any, shows at this spot. Returns that sprite's number, or -1 where no
+    // sprite has anything to draw. This is also where collisions get
+    // noticed, since they're defined by pixels landing on top of each other.
+    private int StepSprites(int x, bool foreground)
+    {
+        var winner = -1;
+        var solid = 0;
+
+        for (var sprite = 0; sprite < SpriteCount; sprite++)
+        {
+            var bit = (byte)(1 << sprite);
+
+            if ((_spriteShowing & bit) != 0 && (_spriteShifting & bit) == 0 && x == SpriteX(sprite))
+            {
+                _spriteShifting |= bit;
+                _spriteSecondHalfOfPixel[sprite] = false;
+                _spriteSecondHalfOfPair[sprite] = false;
+            }
+
+            if ((_spriteShifting & bit) == 0)
+            {
+                continue;
+            }
+
+            // A sprite stretched sideways holds each pixel for two.
+            if (!_spriteSecondHalfOfPixel[sprite])
+            {
+                var shifter = _spriteShifter[sprite];
+                if ((_registers[SpriteMulticolor] & bit) == 0)
+                {
+                    // Written as a pair so both kinds of sprite can share
+                    // the color lookup: a lit pixel is the sprite's own
+                    // color, which is pair 2.
+                    _spritePixel[sprite] = (shifter >> 22) & 2;
+                }
+                else
+                {
+                    if (!_spriteSecondHalfOfPair[sprite])
+                    {
+                        _spritePixel[sprite] = (shifter >> 22) & 3;
+                    }
+
+                    _spriteSecondHalfOfPair[sprite] = !_spriteSecondHalfOfPair[sprite];
+                }
+
+                _spriteShifter[sprite] = (shifter << 1) & 0xFFFFFF;
+            }
+
+            _spriteSecondHalfOfPixel[sprite] =
+                (_registers[SpriteExpandX] & bit) != 0 && !_spriteSecondHalfOfPixel[sprite];
+
+            if (_spritePixel[sprite] != 0)
+            {
+                solid |= bit;
+                if (winner < 0)
+                {
+                    winner = sprite;
+                }
+            }
+            else if (_spriteShifter[sprite] == 0 && (_spriteShowing & bit) == 0)
+            {
+                // Nothing left to come out, and no more on the way.
+                _spriteShifting &= (byte)~bit;
+            }
+        }
+
+        if (solid == 0)
+        {
+            return -1;
+        }
+
+        // Only the first collision since the register was last read raises
+        // the interrupt.
+        if ((solid & (solid - 1)) != 0)
+        {
+            if (_spriteSpriteCollisions == 0)
+            {
+                _interruptLatch |= SpriteSpriteInterrupt;
+            }
+
+            _spriteSpriteCollisions |= (byte)solid;
+        }
+
+        if (foreground)
+        {
+            if (_spriteDataCollisions == 0)
+            {
+                _interruptLatch |= SpriteDataInterrupt;
+            }
+
+            _spriteDataCollisions |= (byte)solid;
+        }
+
+        return winner;
+    }
+
+    private byte SpriteColor(int sprite) => _spritePixel[sprite] switch
+    {
+        1 => _registers[SpriteSharedColor],
+        2 => _registers[FirstSpriteColor + sprite],
+        _ => _registers[SpriteSharedColor + 1],
+    };
+
+    // Whether a pixel counts as part of the picture rather than the
+    // background behind it. Sprites can be told to pass behind the picture,
+    // and they collide with it. For the double-wide pixels, two of the four
+    // colors count and two don't.
+    private bool IsForeground(bool bit, int pair)
+    {
+        if (_verticalBorder)
+        {
+            return false;
+        }
+
+        var doubleWide = Multicolor && (Bitmap || (_shifterColor & 0x08) != 0);
+        return doubleWide ? (pair & 2) != 0 : bit;
     }
 
     private int VideoMatrixBase => (_registers[MemoryPointers] & 0xF0) << 6;
@@ -356,6 +684,7 @@ public sealed class VicII
         var top = TwentyFiveRows ? 51 : 55;
         var bottom = TwentyFiveRows ? 251 : 247;
         var xScroll = XScroll;
+        var spritesActive = (_spriteShowing | _spriteShifting) != 0;
 
         for (var pixel = 0; pixel < 8; pixel++, x = (x + 1) % PixelsPerLine)
         {
@@ -399,8 +728,13 @@ public sealed class VicII
                 }
             }
 
-            var foreground = (_shifter & 0x80) != 0;
+            var bit = (_shifter & 0x80) != 0;
             _shifter <<= 1;
+
+            // Sprites carry on off the edges of the picture, where they can
+            // still collide, so they're stepped whether or not this pixel
+            // ends up in the frame.
+            var sprite = spritesActive ? StepSprites(x, IsForeground(bit, _pixelPair)) : -1;
 
             if (!rowVisible)
             {
@@ -418,13 +752,22 @@ public sealed class VicII
             {
                 color = _registers[FirstColorRegister];
             }
+            else if (sprite >= 0
+                && ((_registers[SpriteBehindGraphics] & (1 << sprite)) == 0 || !IsForeground(bit, _pixelPair)))
+            {
+                // Which sprite wins is settled among the sprites first, and
+                // only then does the winner go in front of or behind the
+                // picture. So a sprite that's behind the picture can hide
+                // one that would otherwise have been in front of it.
+                color = SpriteColor(sprite);
+            }
             else if (_verticalBorder)
             {
                 color = _registers[BackgroundColor];
             }
             else
             {
-                color = GraphicsColor(foreground, _pixelPair);
+                color = GraphicsColor(bit, _pixelPair);
             }
 
             _frame[(row * FrameWidth) + column] = color;
@@ -530,10 +873,19 @@ public sealed class VicII
             MemoryPointers => (byte)(_registers[register] | 0x01),
             InterruptLatch => (byte)(_interruptLatch | 0x70 | (IrqLine ? 0x80 : 0x00)),
             InterruptEnable => (byte)(_interruptEnable | 0xF0),
-            SpriteSpriteCollision or SpriteDataCollision => 0x00,
+            SpriteSpriteCollision => TakeCollisions(ref _spriteSpriteCollisions),
+            SpriteDataCollision => TakeCollisions(ref _spriteDataCollisions),
             >= FirstColorRegister => (byte)(_registers[register] | 0xF0),
             _ => _registers[register],
         };
+    }
+
+    // Reading a collision register empties it.
+    private static byte TakeCollisions(ref byte collisions)
+    {
+        var value = collisions;
+        collisions = 0;
+        return value;
     }
 
     /// <summary>Writes to one of the chip's registers.</summary>
@@ -559,6 +911,13 @@ public sealed class VicII
             case ControlRegister1:
                 _registers[register] = value;
                 SetRasterCompare((_rasterCompare & 0x0FF) | ((value & 0x80) << 1));
+                break;
+
+            // A sprite that isn't being stretched vertically always moves on
+            // to its next line of data.
+            case SpriteExpandY:
+                _registers[register] = value;
+                _spriteExpandFlop |= (byte)~value;
                 break;
 
             case Raster:

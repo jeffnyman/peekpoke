@@ -309,6 +309,17 @@ public sealed class Commodore64Tests
         Assert.InRange(without, CyclesPerFrame - 8, CyclesPerFrame + 8);
     }
 
+    // Each sprite costs two cycles a line plus the notice, and with all
+    // eight on that comes to 19 cycles on each of a sprite's 21 lines.
+    [Fact]
+    public void CpuLosesNineteenCyclesALineToEightSprites()
+    {
+        var withSprites = CyclesTheCpuGetsInAFrame(displayOn: false, sprites: 0xFF);
+        var without = CyclesTheCpuGetsInAFrame(displayOn: false);
+
+        Assert.InRange(without - withSprites, (21 * 19) - 8, (21 * 19) + 8);
+    }
+
     [Fact]
     public void RunFrameStopsExactlyOnAFrameBoundary()
     {
@@ -352,7 +363,7 @@ public sealed class Commodore64Tests
 
     // Runs a loop that does nothing but count in X and Y, and works out
     // from how far it got how many cycles the CPU was given.
-    private static int CyclesTheCpuGetsInAFrame(bool displayOn)
+    private static int CyclesTheCpuGetsInAFrame(bool displayOn, byte sprites = 0)
     {
         var c64 = new Commodore64(RomsWithKernalProgram(
             0xE8,               // INX
@@ -360,6 +371,12 @@ public sealed class Commodore64Tests
             0xC8,               // INY
             0x4C, 0x00, 0xE0)); // JMP to the INX
         c64.Vic.Write(0xD011, (byte)(displayOn ? 0x1B : 0x0B));
+        for (var sprite = 0; sprite < 8; sprite++)
+        {
+            c64.Vic.Write((ushort)(0xD001 + (sprite * 2)), 100);
+        }
+
+        c64.Vic.Write(0xD015, sprites);
         c64.RunFrame();
         c64.RunFrame();
         var before = Progress(c64);
