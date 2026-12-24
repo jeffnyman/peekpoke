@@ -8,8 +8,8 @@ namespace PeekPoke.Chips;
 /// This is still an early version. It keeps the raster beam moving, raises
 /// the raster interrupt, and draws standard text mode with its borders, eight
 /// pixels per cycle, fetching from memory on the same cycles the real chip
-/// does. It doesn't know the other graphics modes or sprites yet, and it
-/// doesn't steal cycles from the CPU the way the real chip does.
+/// does, and it holds the CPU off the bus while it fetches a row of text.
+/// It doesn't know the other graphics modes or sprites yet.
 /// </para>
 /// <para>
 /// One thing that's easy to miss: the real chip has no reset pin. Its
@@ -57,6 +57,11 @@ public sealed class VicII
     // gets pinned down when the chip is made cycle-exact.
     private const int FirstDisplayX = 24;
     private const int FirstDisplayCycle = 17;
+
+    // The cycles of a bad line on which the chip reads character codes, in
+    // the chip documentation's numbering, which starts at 1.
+    private const int FirstStolenCycle = 15;
+    private const int LastStolenCycle = 54;
 
     private const int FirstBadLine = 0x30;
     private const int LastBadLine = 0xF7;
@@ -156,6 +161,25 @@ public sealed class VicII
     /// </remarks>
     public ReadOnlySpan<byte> Frame => _frame;
 
+    /// <summary>
+    /// The chip's BA line: whether the CPU may use the bus. The machine
+    /// wires this to the CPU's RDY input.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The chip normally does its reading in the half of each cycle the CPU
+    /// isn't using. Fetching a row of forty character codes is more than
+    /// fits there, so on the first raster line of every text row, a "bad
+    /// line," it takes forty whole cycles for itself.
+    /// </para>
+    /// <para>
+    /// It pulls this line low three cycles before it starts, which is the
+    /// notice the CPU needs to finish any writes it has underway. All told
+    /// the CPU can lose up to 43 of the line's 63 cycles.
+    /// </para>
+    /// </remarks>
+    public bool BusAvailable => !(BadLine && _cycle is >= FirstStolenCycle - 4 and < LastStolenCycle);
+
     /// <summary>How many complete frames the chip has drawn.</summary>
     public long FrameCount { get; private set; }
 
@@ -251,7 +275,7 @@ public sealed class VicII
             FetchGraphics();
         }
 
-        if (cycle is >= 15 and <= 54 && badLine)
+        if (cycle is >= FirstStolenCycle and <= LastStolenCycle && badLine)
         {
             _rowCharacters[_vmli] = _memory.ReadVideo((ushort)(VideoMatrixBase | _vc));
             _rowColors[_vmli] = (byte)(_memory.ReadColor((ushort)_vc) & 0x0F);
