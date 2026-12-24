@@ -6,10 +6,10 @@ namespace PeekPoke.Chips;
 /// <remarks>
 /// <para>
 /// This is still an early version. It keeps the raster beam moving, raises
-/// the raster interrupt, and draws standard text mode with its borders, eight
-/// pixels per cycle, fetching from memory on the same cycles the real chip
-/// does, and it holds the CPU off the bus while it fetches a row of text.
-/// It doesn't know the other graphics modes or sprites yet.
+/// the raster interrupt, and draws all of the chip's text and bitmap modes
+/// with their borders, eight pixels per cycle, fetching from memory on the
+/// same cycles the real chip does, and it holds the CPU off the bus while
+/// it fetches a row of text. It doesn't know sprites yet.
 /// </para>
 /// <para>
 /// One thing that's easy to miss: the real chip has no reset pin. Its
@@ -80,6 +80,7 @@ public sealed class VicII
     private const int SpriteSpriteCollision = 0x1E;
     private const int SpriteDataCollision = 0x1F;
     private const int FirstColorRegister = 0x20;
+    private const int BackgroundColor = 0x21;
 
     private const byte RasterInterrupt = 0x01;
     private const byte InterruptSources = 0x0F;
@@ -116,11 +117,22 @@ public sealed class VicII
 
     // The pixel pipeline: eight bits of character data on their way out, the
     // color they'll be drawn in, and the next eight bits waiting behind them.
+    // Alongside the pixels travel the character code and the color that
+    // were fetched for the cell, because every mode but plain text gets some
+    // of its colors from them.
     private byte _shifter;
+    private byte _shifterCharacter;
     private byte _shifterColor;
     private byte _pendingData;
+    private byte _pendingCharacter;
     private byte _pendingColor;
     private bool _pending;
+
+    // In the multicolor modes pixels are twice as wide and take two bits
+    // each. The pair is picked up on every other pixel and held for the one
+    // in between.
+    private int _pixelPair;
+    private bool _secondHalfOfPair;
 
     // The two flip-flops that decide where the border is drawn.
     private bool _mainBorder = true;
@@ -188,6 +200,13 @@ public sealed class VicII
     private bool TwentyFiveRows => (_registers[ControlRegister1] & 0x08) != 0;
 
     private bool FortyColumns => (_registers[ControlRegister2] & 0x08) != 0;
+
+    // The three bits that pick the graphics mode between them.
+    private bool ExtendedColor => (_registers[ControlRegister1] & 0x40) != 0;
+
+    private bool Bitmap => (_registers[ControlRegister1] & 0x20) != 0;
+
+    private bool Multicolor => (_registers[ControlRegister2] & 0x10) != 0;
 
     private int YScroll => _registers[ControlRegister1] & 0x07;
 
@@ -292,22 +311,34 @@ public sealed class VicII
     private int CharacterBase => (_registers[MemoryPointers] & 0x0E) << 10;
 
     // Fetches the eight pixels for the next character cell. In the display
-    // state that's one row of a character's shape. Outside it (above and
-    // below the text, for instance) the chip idles, reading from the very
-    // top of its window and drawing whatever it finds there in black.
+    // state that's one row of a character's shape, or in the bitmap modes
+    // the next byte of the bitmap. Outside it (above and below the text,
+    // for instance) the chip idles, reading from the very top of its window
+    // and drawing whatever it finds there as if the cell's character and
+    // color were both zero.
     private void FetchGraphics()
     {
+        // Extended color mode holds two of the address lines low. In text
+        // that's what limits it to the first 64 characters: the top two
+        // bits of the code are busy picking a background color.
+        var mask = ExtendedColor ? 0x39FF : 0x3FFF;
+
         if (_displayState)
         {
             var character = _rowCharacters[_vmli];
-            _pendingData = _memory.ReadVideo((ushort)(CharacterBase | (character << 3) | _rc));
+            var address = Bitmap
+                ? (CharacterBase & 0x2000) | (_vc << 3) | _rc
+                : CharacterBase | (character << 3) | _rc;
+            _pendingData = _memory.ReadVideo((ushort)(address & mask));
+            _pendingCharacter = character;
             _pendingColor = _rowColors[_vmli];
             _vc = (_vc + 1) & 0x3FF;
             _vmli = (_vmli + 1) & 0x3F;
         }
         else
         {
-            _pendingData = _memory.ReadVideo(0x3FFF);
+            _pendingData = _memory.ReadVideo((ushort)mask);
+            _pendingCharacter = 0;
             _pendingColor = 0;
         }
 
@@ -333,9 +364,18 @@ public sealed class VicII
             if (_pending && pixel == xScroll)
             {
                 _shifter = _pendingData;
+                _shifterCharacter = _pendingCharacter;
                 _shifterColor = _pendingColor;
                 _pending = false;
+                _secondHalfOfPair = false;
             }
+
+            if (!_secondHalfOfPair)
+            {
+                _pixelPair = _shifter >> 6;
+            }
+
+            _secondHalfOfPair = !_secondHalfOfPair;
 
             if (x == right)
             {
@@ -378,17 +418,73 @@ public sealed class VicII
             {
                 color = _registers[FirstColorRegister];
             }
-            else if (foreground && !_verticalBorder)
+            else if (_verticalBorder)
             {
-                color = _shifterColor;
+                color = _registers[BackgroundColor];
             }
             else
             {
-                color = _registers[FirstColorRegister + 1];
+                color = GraphicsColor(foreground, _pixelPair);
             }
 
             _frame[(row * FrameWidth) + column] = color;
         }
+    }
+
+    // Works out the color of one pixel from the bit (or, for the double-wide
+    // multicolor pixels, the pair of bits) coming out of the shifter. Each
+    // mode has its own idea of where the colors come from.
+    private byte GraphicsColor(bool bit, int pair)
+    {
+        var character = _shifterCharacter;
+        var color = _shifterColor;
+
+        // Extended color can't be combined with either of the other two.
+        // Ask for it anyway and the chip draws nothing but black.
+        if (ExtendedColor && (Bitmap || Multicolor))
+        {
+            return 0;
+        }
+
+        if (Bitmap)
+        {
+            // A bitmap has no characters, so the screen memory byte is free
+            // to hold two colors for the cell, one in each half.
+            if (!Multicolor)
+            {
+                return (byte)(bit ? character >> 4 : character & 0x0F);
+            }
+
+            return pair switch
+            {
+                0 => _registers[BackgroundColor],
+                1 => (byte)(character >> 4),
+                2 => (byte)(character & 0x0F),
+                _ => color,
+            };
+        }
+
+        // Multicolor text is decided cell by cell. The top bit of the cell's
+        // color switches it on, which leaves only eight colors to pick from.
+        if (Multicolor && (color & 0x08) != 0)
+        {
+            return pair switch
+            {
+                0 => _registers[BackgroundColor],
+                1 => _registers[BackgroundColor + 1],
+                2 => _registers[BackgroundColor + 2],
+                _ => (byte)(color & 0x07),
+            };
+        }
+
+        if (bit)
+        {
+            return color;
+        }
+
+        // In extended color text the top two bits of the character code
+        // pick one of four background colors.
+        return _registers[BackgroundColor + (ExtendedColor ? character >> 6 : 0)];
     }
 
     // The top and bottom borders are switched at the end of a line, so that
