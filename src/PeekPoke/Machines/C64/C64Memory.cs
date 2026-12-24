@@ -109,6 +109,18 @@ public sealed class C64Memory : IBus, IVicMemory
         return _ram[(bank << 14) | address];
     }
 
+    /// <summary>
+    /// Called with the address and value each time the CPU writes to the
+    /// I/O area at $D000-$DFFF while it's switched in, just before the
+    /// write takes effect.
+    /// </summary>
+    /// <remarks>
+    /// This is for a host that wants to watch what a program does to the
+    /// hardware, or to stand in for something on the expansion port that
+    /// listens at an address nothing else uses.
+    /// </remarks>
+    public Action<ushort, byte>? IoWritten { get; set; }
+
     /// <inheritdoc />
     public byte ReadColor(ushort index) => _colorRam[index & (ColorRamSize - 1)];
 
@@ -138,6 +150,7 @@ public sealed class C64Memory : IBus, IVicMemory
 
         if (address is >= 0xD000 and <= 0xDFFF && IoVisible)
         {
+            IoWritten?.Invoke(address, value);
             WriteIo(address, value);
             return;
         }
@@ -218,7 +231,9 @@ public sealed class C64Memory : IBus, IVicMemory
             return _cia2.Read(address);
         }
 
-        return _lastOnBus;
+        // Nothing lives here, so what comes back is whatever the video
+        // chip left on the bus when it had its turn earlier in the cycle.
+        return _vic is not null ? _vic.BusData : _lastOnBus;
     }
 
     private void WriteIo(ushort address, byte value)

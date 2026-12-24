@@ -238,6 +238,27 @@ public sealed class VicIIRenderingTests
         Assert.Equal(2, Pixel(vic, 0, 200));
     }
 
+    // The CPU gets its turn at the bus before the pixels that share its
+    // cycle are drawn. Cycle 30 draws the 105th to 112th pixels of the
+    // display window, so a color written during cycle 30 starts there.
+    [Fact]
+    public void RegisterWrittenDuringACycleChangesThatCyclesPixels()
+    {
+        var (vic, _) = Create();
+        DrawFrame(vic);
+        while (vic.RasterLine != 100 || vic.RasterCycle != 29)
+        {
+            vic.Tick();
+        }
+
+        vic.Write(0xD021, 2);
+        DrawFrame(vic);
+
+        var y = 100 - (51 - VicII.DisplayTop);
+        Assert.Equal(Background, Pixel(vic, VicII.DisplayLeft + 103, y));
+        Assert.Equal(2, Pixel(vic, VicII.DisplayLeft + 104, y));
+    }
+
     [Fact]
     public void FrameIsNineteenThousandSixHundredFiftySixCyclesLong()
     {

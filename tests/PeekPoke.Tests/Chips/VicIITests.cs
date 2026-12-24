@@ -94,6 +94,75 @@ public sealed class VicIITests
         }
     }
 
+    // The chip reads memory in its half of every single cycle. Give each
+    // kind of read its own telltale value, and the line spells itself out:
+    // sprite pointers 3 to 7 with a throwaway read after each, five
+    // refresh cycles, forty for the picture, two more throwaways, and
+    // then sprite pointers 0 to 2.
+    [Fact]
+    public void ChipReadsSomethingInItsOwnHalfOfEveryCycle()
+    {
+        var memory = new FakeVicMemory();
+        Array.Fill(memory.Video, (byte)'R', 0x3F00, 0x100);
+        memory.Video[0x3FFF] = (byte)'I';
+        memory.Video[0x39FF] = (byte)'G';
+        for (var sprite = 0; sprite < 8; sprite++)
+        {
+            memory.Video[0x07F8 + sprite] = (byte)('0' + sprite);
+        }
+
+        // Extended color mode moves the picture's idle reads to $39FF,
+        // which is what tells them apart from the throwaway ones.
+        var vic = new VicII(memory);
+        vic.Write(0xD011, 0x5B);
+        vic.Write(0xD018, 0x14);
+        RunToLine(vic, 311);
+
+        var line = new char[VicII.CyclesPerLine];
+        while (vic.RasterLine != 2 || vic.RasterCycle != 0)
+        {
+            vic.Tick();
+        }
+
+        for (var cycle = 0; cycle < line.Length; cycle++)
+        {
+            line[cycle] = (char)vic.BusData;
+            vic.Tick();
+        }
+
+        Assert.Equal("3I4I5I6I7IRRRRR" + new string('G', 40) + "II0I1I2I", new string(line));
+    }
+
+    [Fact]
+    public void RefreshReadsWorkDownwardsFromTheTopOfMemory()
+    {
+        var memory = new FakeVicMemory();
+        for (var offset = 0; offset < 0x100; offset++)
+        {
+            memory.Video[0x3F00 + offset] = (byte)offset;
+        }
+
+        var vic = new VicII(memory);
+        RunToLine(vic, 311);
+        while (vic.RasterLine != 0 || vic.RasterCycle != 10)
+        {
+            vic.Tick();
+        }
+
+        var reads = new List<byte>();
+        for (var cycle = 0; cycle < VicII.CyclesPerLine * 2; cycle++)
+        {
+            if (vic.RasterCycle is >= 10 and <= 14)
+            {
+                reads.Add(vic.BusData);
+            }
+
+            vic.Tick();
+        }
+
+        Assert.Equal([0xFF, 0xFE, 0xFD, 0xFC, 0xFB, 0xFA, 0xF9, 0xF8, 0xF7, 0xF6], reads);
+    }
+
     [Fact]
     public void RasterLineIsSixtyThreeCyclesLong()
     {
