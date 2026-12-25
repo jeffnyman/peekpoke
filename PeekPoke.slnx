@@ -2,6 +2,9 @@
   <Folder Name="/src/">
     <Project Path="src/PeekPoke/PeekPoke.csproj" />
   </Folder>
+  <Folder Name="/hosts/">
+    <Project Path="hosts/PeekPoke.Desktop/PeekPoke.Desktop.csproj" />
+  </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/PeekPoke.Tests/PeekPoke.Tests.csproj" />
   </Folder>

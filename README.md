@@ -2,7 +2,7 @@
 
 PeekPoke is a Commodore 64 emulator written in C#, with the Commodore 128 on the list for later. The plan is to ship the core as a NuGet package, so you can drop a C64 into your own .NET project and drive it however you like.
 
-Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. But there's no sound yet, no true disk drive, and nothing here puts the picture in a window. For now it's a C64 you drive entirely from code.
+Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. There's a small desktop app in the repo that puts all of that in a window. But there's no sound yet, no joystick, and no true disk drive.
 
 ## What I'm going for
 
@@ -22,6 +22,44 @@ You'll need the .NET 10 SDK.
 dotnet build
 dotnet test
 ```
+
+## Running it
+
+The library is the point, but a C64 you can't see isn't much fun, so there's a desktop app under `hosts/`. It's a thin thing: a window, the picture, and your keyboard. It isn't part of the NuGet package.
+
+```
+dotnet run --project hosts/PeekPoke.Desktop
+```
+
+It needs the ROMs. It looks for them in a `roms/` directory (in the working directory, next to the app, or anywhere above it, so the top of this repo works), or wherever the `PEEKPOKE_ROMS` environment variable points, or wherever you tell it with `--roms`. If it can't find them, it says so and tells you where it looked.
+
+To run something, open a `.prg` or `.d64` from the File menu, drop one on the window, or name one on the command line. That puts it in the drive. Loading it is up to you, the way it always was:
+
+```
+LOAD"*",8
+RUN
+```
+
+The keyboard goes by where keys are, not by what's printed on them, since that's how a C64 thinks about its keyboard. Letters and digits are where you'd expect. The rest takes a minute to get used to:
+
+| On the C64 | On your keyboard |
+| --- | --- |
+| `"` | Shift+2 |
+| `+` and `-` | `-` and `=` |
+| `@` and `*` | `[` and `]` |
+| `:` and `;` | `;` and `'` |
+| `=` | `\` |
+| `↑` | Delete |
+| `£` | Insert |
+| `←` | the backquote key |
+| CLR/HOME | Home |
+| INST/DEL | Backspace |
+| RUN/STOP | Esc |
+| RESTORE | Page Up |
+| CTRL | Tab |
+| The Commodore key | Left Ctrl |
+
+The arrow keys and F1 through F8 all work. A C64 only has half of those and gets the rest with shift, and the app holds shift down for you.
 
 ## Testing
 

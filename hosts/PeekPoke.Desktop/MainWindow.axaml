@@ -1,0 +1,38 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="PeekPoke.Desktop.MainWindow"
+        Title="PeekPoke"
+        Width="800" Height="640"
+        MinWidth="384" MinHeight="330"
+        Background="Black">
+  <DockPanel>
+    <Menu DockPanel.Dock="Top">
+      <MenuItem Header="_File">
+        <MenuItem Header="_Open..." Click="OnOpenClicked" />
+        <MenuItem Header="_Eject" Click="OnEjectClicked" />
+        <Separator />
+        <MenuItem Header="E_xit" Click="OnExitClicked" />
+      </MenuItem>
+      <MenuItem Header="_Machine">
+        <MenuItem Header="_Reset" Click="OnResetClicked" />
+      </MenuItem>
+    </Menu>
+    <TextBlock x:Name="Status"
+               DockPanel.Dock="Bottom"
+               Margin="8,4"
+               FontSize="12"
+               Opacity="0.75"
+               TextTrimming="CharacterEllipsis" />
+    <Panel>
+      <Image x:Name="Picture"
+             Stretch="Uniform"
+             RenderOptions.BitmapInterpolationMode="None" />
+      <TextBlock x:Name="Notice"
+                 IsVisible="False"
+                 MaxWidth="560"
+                 HorizontalAlignment="Center"
+                 VerticalAlignment="Center"
+                 TextWrapping="Wrap" />
+    </Panel>
+  </DockPanel>
+</Window>
