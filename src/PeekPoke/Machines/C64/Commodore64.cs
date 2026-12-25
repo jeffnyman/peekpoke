@@ -17,8 +17,8 @@ namespace PeekPoke.Machines.C64;
 /// </para>
 /// <para>
 /// This is a PAL machine, and it's still being built. So far it has a CPU,
-/// memory, a video chip that can draw text, the two CIAs with their timers,
-/// and a keyboard. There's no sound yet.
+/// memory, the video chip, the two CIAs with their timers, a keyboard, and
+/// two joysticks. There's no sound yet.
 /// </para>
 /// </remarks>
 public sealed class Commodore64
@@ -72,6 +72,24 @@ public sealed class Commodore64
 
     /// <summary>The keyboard. Press and release keys here.</summary>
     public C64Keyboard Keyboard { get; } = new();
+
+    /// <summary>
+    /// The joystick in control port 1. Its wires are shared with one side
+    /// of the keyboard.
+    /// </summary>
+    /// <remarks>
+    /// Because of that sharing, this joystick looks like keys being
+    /// pressed to anything reading the keyboard: wiggle it at the BASIC
+    /// prompt and characters appear. That's what a real C64 does, and it's
+    /// why most games ask for port 2.
+    /// </remarks>
+    public C64Joystick Joystick1 { get; } = new();
+
+    /// <summary>
+    /// The joystick in control port 2, the one most games want. Its wires
+    /// are shared with the other side of the keyboard.
+    /// </summary>
+    public C64Joystick Joystick2 { get; } = new();
 
     /// <summary>
     /// Where files come from when a program loads from device 8, the usual
@@ -133,7 +151,7 @@ public sealed class Commodore64
         }
 
         UpdateSerialBus();
-        (Cia1.PortAInput, Cia1.PortBInput) = Keyboard.Scan(Cia1.PortAOutput, Cia1.PortBOutput);
+        UpdateKeyboardAndJoysticks();
 
         // The video chip and the first CIA share the IRQ line. Either one
         // can pull it. NMI is shared the same way, between the second CIA
@@ -165,6 +183,19 @@ public sealed class Commodore64
             Tick();
         }
         while (Vic.FrameCount == frame);
+    }
+
+    // The keyboard's sixteen wires run to the first CIA, and the two
+    // control ports are soldered onto ten of them: port 2 onto the low
+    // five of port A, port 1 onto the low five of port B. A joystick
+    // switch grounds its wire no matter what the CIA is driving. From
+    // there the keyboard takes over: a grounded wire drags down any wire
+    // it's joined to through a held key, just as one driven low would.
+    private void UpdateKeyboardAndJoysticks()
+    {
+        var portA = (byte)(Cia1.PortAOutput & ~(int)Joystick2.Closed);
+        var portB = (byte)(Cia1.PortBOutput & ~(int)Joystick1.Closed);
+        (Cia1.PortAInput, Cia1.PortBInput) = Keyboard.Scan(portA, portB);
     }
 
     // The serial bus has a clock line and a data line, and any device can
