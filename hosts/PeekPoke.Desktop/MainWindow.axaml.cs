@@ -47,7 +47,7 @@ public partial class MainWindow : Window
         AlphaFormat.Opaque);
 
     private readonly int[] _pixels = new int[VicII.FrameWidth * VicII.FrameHeight];
-    private readonly HashSet<PhysicalKey> _held = [];
+    private readonly HeldKeys _keys = new();
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private TimeSpan _owed;
     private TimeSpan _lastTime;
@@ -110,24 +110,20 @@ public partial class MainWindow : Window
     {
         // Leave Alt alone, so the menus can still be reached from the
         // keyboard.
-        if (_c64 is null || e.KeyModifiers.HasFlag(KeyModifiers.Alt) || !HasAPartToPlay(e.PhysicalKey))
+        if (_c64 is null || e.KeyModifiers.HasFlag(KeyModifiers.Alt) || !_keys.Press(e.PhysicalKey, e.KeySymbol))
         {
             base.OnKeyDown(e);
             return;
         }
 
-        _held.Add(e.PhysicalKey);
         UpdateInputs();
         e.Handled = true;
     }
 
-    private static bool HasAPartToPlay(PhysicalKey key) =>
-        KeyMap.For(key).Count != 0 || JoystickMap.For(key, arrowsToo: true) != JoystickSwitches.None;
-
     /// <inheritdoc />
     protected override void OnKeyUp(KeyEventArgs e)
     {
-        if (_held.Remove(e.PhysicalKey))
+        if (_keys.Release(e.PhysicalKey))
         {
             UpdateInputs();
             e.Handled = true;
@@ -141,45 +137,43 @@ public partial class MainWindow : Window
     // heard about, and would stay down forever.
     private void OnDeactivated(object? sender, EventArgs e)
     {
-        _held.Clear();
+        _keys.ReleaseAll();
         UpdateInputs();
     }
 
-    private void OnJoystickChanged(object? sender, RoutedEventArgs e) => UpdateInputs();
+    private void OnKeyboardChanged(object? sender, RoutedEventArgs e)
+    {
+        // Keys already down keep the meaning they went down with, so
+        // start clean.
+        _keys.Symbolic = ReferenceEquals(sender, KeyboardByCharacter);
+        KeyboardByCharacter.IsChecked = _keys.Symbolic;
+        KeyboardByPosition.IsChecked = !_keys.Symbolic;
+        _keys.ReleaseAll();
+        UpdateInputs();
+    }
 
-    // Works the C64's keyboard and joysticks out afresh from everything
-    // that's held down. Some PC keys hold down two C64 keys, and two PC
-    // keys can share one, so letting go of a PC key can't simply let go
-    // of its C64 keys.
+    private void OnJoystickPortChanged(object? sender, RoutedEventArgs e)
+    {
+        _keys.JoystickPort = ReferenceEquals(sender, JoystickInPort1) ? 1 : ReferenceEquals(sender, JoystickInPort2) ? 2 : 0;
+        JoystickInPort1.IsChecked = _keys.JoystickPort == 1;
+        JoystickInPort2.IsChecked = _keys.JoystickPort == 2;
+        JoystickUnplugged.IsChecked = _keys.JoystickPort == 0;
+        UpdateInputs();
+    }
+
+    private void OnArrowKeysSteerChanged(object? sender, RoutedEventArgs e)
+    {
+        _keys.ArrowKeysSteer = !_keys.ArrowKeysSteer;
+        ArrowKeysSteer.IsChecked = _keys.ArrowKeysSteer;
+        UpdateInputs();
+    }
+
     private void UpdateInputs()
     {
-        if (_c64 is null)
+        if (_c64 is not null)
         {
-            return;
+            _keys.Apply(_c64.Keyboard, _c64.Joystick1, _c64.Joystick2);
         }
-
-        var arrowsSteer = ArrowKeysSteer.IsChecked && !JoystickUnplugged.IsChecked;
-        var stick = JoystickSwitches.None;
-
-        _c64.Keyboard.ReleaseAll();
-        foreach (var held in _held)
-        {
-            var switches = JoystickMap.For(held, arrowsSteer);
-            if (switches != JoystickSwitches.None)
-            {
-                // A key that's steering isn't also typing.
-                stick |= switches;
-                continue;
-            }
-
-            foreach (var key in KeyMap.For(held))
-            {
-                _c64.Keyboard.Press(key);
-            }
-        }
-
-        _c64.Joystick1.Closed = JoystickInPort1.IsChecked ? stick : JoystickSwitches.None;
-        _c64.Joystick2.Closed = JoystickInPort2.IsChecked ? stick : JoystickSwitches.None;
     }
 
     private void OnAnimationFrame(TimeSpan time)
@@ -301,6 +295,8 @@ public partial class MainWindow : Window
         }
 
         Title = $"PeekPoke - {name}";
-        Status.Text = $"{name} is in the drive. Type LOAD\"*\",8 and then RUN. The quote is Shift+2 and the asterisk is the ] key.";
+        Status.Text = _keys.Symbolic
+            ? $"{name} is in the drive. Type LOAD\"*\",8 and then RUN."
+            : $"{name} is in the drive. Type LOAD\"*\",8 and then RUN. The quote is Shift+2 and the asterisk is the ] key.";
     }
 }
