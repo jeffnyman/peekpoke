@@ -16,12 +16,16 @@
       <MenuItem Header="_Machine">
         <MenuItem Header="_Reset" Click="OnResetClicked" />
       </MenuItem>
+      <MenuItem Header="_Keyboard">
+        <MenuItem x:Name="KeyboardByCharacter" Header="Keys type what's _printed on them" ToggleType="Radio" IsChecked="True" Click="OnKeyboardChanged" />
+        <MenuItem x:Name="KeyboardByPosition" Header="Keys are _where a C64 has them" ToggleType="Radio" Click="OnKeyboardChanged" />
+      </MenuItem>
       <MenuItem Header="_Joystick">
-        <MenuItem x:Name="JoystickInPort1" Header="In port _1" ToggleType="Radio" GroupName="JoystickPort" Click="OnJoystickChanged" />
-        <MenuItem x:Name="JoystickInPort2" Header="In port _2" ToggleType="Radio" GroupName="JoystickPort" IsChecked="True" Click="OnJoystickChanged" />
-        <MenuItem x:Name="JoystickUnplugged" Header="_Unplugged" ToggleType="Radio" GroupName="JoystickPort" Click="OnJoystickChanged" />
+        <MenuItem x:Name="JoystickInPort1" Header="In port _1" ToggleType="Radio" Click="OnJoystickPortChanged" />
+        <MenuItem x:Name="JoystickInPort2" Header="In port _2" ToggleType="Radio" IsChecked="True" Click="OnJoystickPortChanged" />
+        <MenuItem x:Name="JoystickUnplugged" Header="_Unplugged" ToggleType="Radio" Click="OnJoystickPortChanged" />
         <Separator />
-        <MenuItem x:Name="ArrowKeysSteer" Header="_Arrow keys steer" ToggleType="CheckBox" Click="OnJoystickChanged" />
+        <MenuItem x:Name="ArrowKeysSteer" Header="_Arrow keys steer" ToggleType="CheckBox" Click="OnArrowKeysSteerChanged" />
       </MenuItem>
     </Menu>
     <TextBlock x:Name="Status"

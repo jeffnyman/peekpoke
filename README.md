@@ -40,7 +40,11 @@ LOAD"*",8
 RUN
 ```
 
-The keyboard goes by where keys are, not by what's printed on them, since that's how a C64 thinks about its keyboard. Letters and digits are where you'd expect. The rest takes a minute to get used to:
+The keyboard works one of two ways, and the Keyboard menu switches between them.
+
+**Keys type what's printed on them.** This is how it starts. Press the key that says `"` and the C64 gets a `"`, even though a C64 types that with shift and 2. The app works out which C64 key it takes and does whatever it has to with shift. This is the one you want for typing BASIC. Two characters have stand-ins, since a PC has no key for them: `^` types the C64's `↑`, and `_` types its `←`.
+
+**Keys are where a C64 has them.** Every key stands for the C64 key in the same spot, whatever its keycap says. This is how the C64 itself thinks about its keyboard, and it's the one you want for games, which care about which keys are down, not which characters they make. Letters and digits are where you'd expect. The rest takes a minute to get used to:
 
 | On the C64 | On your keyboard |
 | --- | --- |
@@ -49,9 +53,14 @@ The keyboard goes by where keys are, not by what's printed on them, since that's
 | `@` and `*` | `[` and `]` |
 | `:` and `;` | `;` and `'` |
 | `=` | `\` |
+| `←` | the backquote key |
+
+Some keys don't type a character at all, and those are the same either way:
+
+| On the C64 | On your keyboard |
+| --- | --- |
 | `↑` | Delete |
 | `£` | Insert |
-| `←` | the backquote key |
 | CLR/HOME | Home |
 | INST/DEL | Backspace |
 | RUN/STOP | Esc |

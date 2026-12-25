@@ -6,6 +6,7 @@
     <Project Path="hosts/PeekPoke.Desktop/PeekPoke.Desktop.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/PeekPoke.Desktop.Tests/PeekPoke.Desktop.Tests.csproj" />
     <Project Path="tests/PeekPoke.Tests/PeekPoke.Tests.csproj" />
   </Folder>
 </Solution>
