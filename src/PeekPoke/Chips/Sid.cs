@@ -1,0 +1,602 @@
+namespace PeekPoke.Chips;
+
+/// <summary>
+/// The 6581 SID, the C64's sound chip: three voices, each an oscillator
+/// with a volume envelope, mixed down to one output.
+/// </summary>
+/// <remarks>
+/// <para>
+/// Each voice has an oscillator that counts around a 24-bit circle at a
+/// speed set by its frequency registers, and that count gets turned into
+/// one of four waveforms: triangle, sawtooth, pulse, or noise. An
+/// envelope generator then shapes how loud the voice is over time, with
+/// the attack, decay, sustain, and release a program asks for. Voices can
+/// also lean on their neighbors: one can restart another's oscillator
+/// (sync), or flip its triangle wave over (ring modulation).
+/// </para>
+/// <para>
+/// Like everything else here, the chip moves one clock cycle at a time
+/// and knows nothing about real time. It makes one output value per
+/// cycle, close to a million a second, and averages those down to the
+/// rate set in <see cref="SampleRate"/>. The samples pile up until the
+/// host takes them with <see cref="ReadSamples"/>.
+/// </para>
+/// <para>
+/// What's here is the digital side of the chip, from the datasheet and
+/// from published measurements of real ones. What's missing is the
+/// analog side. There's no filter yet: its registers can be written, and
+/// nothing comes of it. Selecting more than one waveform at once gives
+/// the bits they have in common, which is roughly what the real chip
+/// does and not exactly. And the averaging down to the sample rate is
+/// plain averaging, so very high notes can alias.
+/// </para>
+/// </remarks>
+public sealed class Sid
+{
+    /// <summary>How fast a PAL C64 clocks the chip, in cycles a second.</summary>
+    public const int PalClockFrequency = 985_248;
+
+    private const int RegisterCount = 0x20;
+    private const int VoiceCount = 3;
+
+    // A voice at full tilt swings this far either side of zero: half the
+    // waveform's twelve bits, times the envelope's eight.
+    private const int VoicePeak = 0x800 * 0xFF;
+
+    // The 6581's output doesn't rest at zero. It sits well off to one
+    // side, so turning the volume register up and down moves the output
+    // even when no voice is making a sound. Programs play sampled sound
+    // that way, four bits at a time. The real offset varies from chip to
+    // chip. This puts it at one voice's worth.
+    private const int OutputOffset = VoicePeak;
+
+    // After the chip, the C64's audio goes through a capacitor that
+    // blocks anything steady and lets through anything that moves. This
+    // is the frequency below which it starts to cut.
+    private const double OutputCouplingHertz = 16.0;
+
+    private readonly int _clockFrequency;
+    private readonly Voice[] _voices = [new(), new(), new()];
+
+    private byte _volume;
+    private bool _voice3Off;
+    private byte _lastWritten;
+
+    private int _sampleRate = 44_100;
+    private float[] _samples;
+    private int _firstSample;
+    private int _sampleCount;
+
+    // Turning cycles into samples: a running total of the output since
+    // the last sample, and how far along the way to the next one.
+    private long _sum;
+    private int _summed;
+    private int _phase;
+    private double _lastIn;
+    private double _lastOut;
+    private double _coupling;
+
+    /// <summary>Creates a chip clocked at the given frequency.</summary>
+    /// <param name="clockFrequency">
+    /// How many times a second the chip will be ticked. It has no way of
+    /// knowing otherwise, and needs to in order to make samples at the
+    /// right rate.
+    /// </param>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The frequency is zero or less.
+    /// </exception>
+    public Sid(int clockFrequency = PalClockFrequency)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(clockFrequency);
+        _clockFrequency = clockFrequency;
+        _samples = new float[_sampleRate];
+        UpdateCoupling();
+        Reset();
+    }
+
+    /// <summary>
+    /// How many samples a second to make. 44,100 unless told otherwise.
+    /// Changing it throws away any samples waiting to be read.
+    /// </summary>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// The rate is zero or less, or more than the chip's clock.
+    /// </exception>
+    public int SampleRate
+    {
+        get => _sampleRate;
+        set
+        {
+            ArgumentOutOfRangeException.ThrowIfNegativeOrZero(value);
+            ArgumentOutOfRangeException.ThrowIfGreaterThan(value, _clockFrequency);
+            _sampleRate = value;
+            _samples = new float[value];
+            _firstSample = 0;
+            _sampleCount = 0;
+            _sum = 0;
+            _summed = 0;
+            _phase = 0;
+            UpdateCoupling();
+        }
+    }
+
+    /// <summary>How many samples are waiting to be read.</summary>
+    /// <remarks>
+    /// The chip holds on to at most a second's worth. If nobody reads
+    /// them, the oldest are dropped to make room, so a host that doesn't
+    /// care about sound can simply ignore all this.
+    /// </remarks>
+    public int SamplesAvailable => _sampleCount;
+
+    /// <summary>
+    /// What's on the first paddle input. Reads back from the chip's POTX
+    /// register. With no paddle plugged in it's 255.
+    /// </summary>
+    public byte PotX { get; set; } = 0xFF;
+
+    /// <summary>
+    /// What's on the second paddle input. Reads back from the chip's POTY
+    /// register. With no paddle plugged in it's 255.
+    /// </summary>
+    public byte PotY { get; set; } = 0xFF;
+
+    /// <summary>
+    /// Takes samples out, oldest first. Each is one channel of sound
+    /// between -1 and 1.
+    /// </summary>
+    /// <param name="destination">Where to put them.</param>
+    /// <returns>
+    /// How many were written: all that were waiting, or as many as there
+    /// was room for.
+    /// </returns>
+    public int ReadSamples(Span<float> destination)
+    {
+        var count = Math.Min(destination.Length, _sampleCount);
+        for (var index = 0; index < count; index++)
+        {
+            destination[index] = _samples[(_firstSample + index) % _samples.Length];
+        }
+
+        _firstSample = (_firstSample + count) % _samples.Length;
+        _sampleCount -= count;
+        return count;
+    }
+
+    /// <summary>
+    /// Pulls the chip's reset line: every register goes to zero and every
+    /// voice falls silent. Samples already made are kept.
+    /// </summary>
+    public void Reset()
+    {
+        foreach (var voice in _voices)
+        {
+            voice.Reset();
+        }
+
+        _volume = 0;
+        _voice3Off = false;
+        _lastWritten = 0;
+    }
+
+    /// <summary>Runs the chip for one clock cycle.</summary>
+    public void Tick()
+    {
+        foreach (var voice in _voices)
+        {
+            voice.StepOscillator();
+        }
+
+        // Sync: a voice restarts its oscillator whenever the one before
+        // it comes around to the halfway mark. Voice 1 follows voice 3.
+        for (var index = 0; index < VoiceCount; index++)
+        {
+            _voices[index].SyncTo(_voices[(index + VoiceCount - 1) % VoiceCount]);
+        }
+
+        var mix = 0;
+        for (var index = 0; index < VoiceCount; index++)
+        {
+            var voice = _voices[index];
+            voice.StepEnvelope();
+
+            if (index == 2 && _voice3Off)
+            {
+                continue;
+            }
+
+            var ringSource = _voices[(index + VoiceCount - 1) % VoiceCount];
+            mix += (voice.Waveform(ringSource) - 0x800) * voice.Level;
+        }
+
+        AddToSample((mix + OutputOffset) * _volume);
+    }
+
+    /// <summary>Reads a register.</summary>
+    /// <param name="address">
+    /// The address being read. Only the low five bits matter, so the
+    /// registers repeat every 32 addresses.
+    /// </param>
+    /// <returns>
+    /// The register's value. Only four can really be read: the two
+    /// paddles, voice 3's oscillator, and voice 3's envelope. The rest
+    /// give back the last thing written to the chip.
+    /// </returns>
+    public byte Read(ushort address) => (address & (RegisterCount - 1)) switch
+    {
+        0x19 => PotX,
+        0x1A => PotY,
+        0x1B => (byte)(_voices[2].Waveform(_voices[1]) >> 4),
+        0x1C => _voices[2].Level,
+        _ => _lastWritten,
+    };
+
+    /// <summary>Writes a register.</summary>
+    /// <param name="address">
+    /// The address being written. Only the low five bits matter.
+    /// </param>
+    /// <param name="value">The value to write.</param>
+    public void Write(ushort address, byte value)
+    {
+        var register = address & (RegisterCount - 1);
+        _lastWritten = value;
+
+        if (register < VoiceCount * 7)
+        {
+            _voices[register / 7].Write(register % 7, value);
+        }
+        else if (register == 0x18)
+        {
+            _volume = (byte)(value & 0x0F);
+            _voice3Off = (value & 0x80) != 0;
+        }
+
+        // $15 to $17 and the top of $18 belong to the filter, which isn't
+        // here yet.
+    }
+
+    private void AddToSample(int output)
+    {
+        _sum += output;
+        _summed++;
+
+        _phase += _sampleRate;
+        if (_phase < _clockFrequency)
+        {
+            return;
+        }
+
+        _phase -= _clockFrequency;
+
+        // Three voices and the offset, all at full volume, is as loud as
+        // it gets.
+        var level = (double)_sum / _summed / (15.0 * 4 * VoicePeak);
+        _sum = 0;
+        _summed = 0;
+
+        var coupled = _coupling * (_lastOut + level - _lastIn);
+        _lastIn = level;
+        _lastOut = coupled;
+
+        if (_sampleCount == _samples.Length)
+        {
+            _firstSample = (_firstSample + 1) % _samples.Length;
+            _sampleCount--;
+        }
+
+        _samples[(_firstSample + _sampleCount) % _samples.Length] = (float)Math.Clamp(coupled * 2, -1.0, 1.0);
+        _sampleCount++;
+    }
+
+    private void UpdateCoupling()
+    {
+        var timeConstant = 1.0 / (2 * Math.PI * OutputCouplingHertz);
+        _coupling = timeConstant / (timeConstant + (1.0 / _sampleRate));
+    }
+
+    private sealed class Voice
+    {
+        private const byte Gate = 0x01;
+        private const byte Sync = 0x02;
+        private const byte Ring = 0x04;
+        private const byte Test = 0x08;
+        private const byte Triangle = 0x10;
+        private const byte Sawtooth = 0x20;
+        private const byte Pulse = 0x40;
+        private const byte Noise = 0x80;
+
+        private const uint Halfway = 0x800000;
+        private const uint NoiseClockBit = 0x080000;
+        private const uint NoiseStart = 0x7FFFFF;
+
+        // How many cycles go by between steps of the envelope at each of
+        // the sixteen speeds. An attack is 255 steps, and these make the
+        // times in the datasheet: 2 milliseconds for the fastest, 8
+        // seconds for the slowest.
+        private static readonly int[] RatePeriods =
+            [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
+
+        private ushort _frequency;
+        private ushort _pulseWidth;
+        private byte _control;
+        private byte _attack;
+        private byte _decay;
+        private byte _sustain;
+        private byte _release;
+
+        private uint _accumulator;
+        private bool _passedHalfway;
+        private uint _noise = NoiseStart;
+
+        private Phase _phase = Phase.Release;
+        private int _rateCounter;
+        private int _slowdownCounter;
+        private int _slowdown = 1;
+        private bool _restingAtZero = true;
+
+        private enum Phase
+        {
+            Attack,
+            DecayAndSustain,
+            Release,
+        }
+
+        // How loud the envelope has the voice right now, 0 to 255.
+        public byte Level { get; private set; }
+
+        public void Reset()
+        {
+            _frequency = 0;
+            _pulseWidth = 0;
+            _control = 0;
+            _attack = _decay = _sustain = _release = 0;
+            _accumulator = 0;
+            _passedHalfway = false;
+            _noise = NoiseStart;
+            _phase = Phase.Release;
+            _rateCounter = 0;
+            _slowdownCounter = 0;
+            _slowdown = 1;
+            _restingAtZero = true;
+            Level = 0;
+        }
+
+        public void Write(int register, byte value)
+        {
+            switch (register)
+            {
+                case 0:
+                    _frequency = (ushort)((_frequency & 0xFF00) | value);
+                    break;
+
+                case 1:
+                    _frequency = (ushort)((_frequency & 0x00FF) | (value << 8));
+                    break;
+
+                case 2:
+                    _pulseWidth = (ushort)((_pulseWidth & 0x0F00) | value);
+                    break;
+
+                case 3:
+                    _pulseWidth = (ushort)((_pulseWidth & 0x00FF) | ((value & 0x0F) << 8));
+                    break;
+
+                case 4:
+                    WriteControl(value);
+                    break;
+
+                case 5:
+                    _attack = (byte)(value >> 4);
+                    _decay = (byte)(value & 0x0F);
+                    break;
+
+                case 6:
+                    _sustain = (byte)(value >> 4);
+                    _release = (byte)(value & 0x0F);
+                    break;
+            }
+        }
+
+        public void StepOscillator()
+        {
+            // The test bit holds the oscillator at zero for as long as
+            // it's set, and puts the noise generator back to its start.
+            if ((_control & Test) != 0)
+            {
+                _accumulator = 0;
+                _noise = NoiseStart;
+                _passedHalfway = false;
+                return;
+            }
+
+            var before = _accumulator;
+            _accumulator = (_accumulator + _frequency) & 0xFFFFFF;
+            _passedHalfway = (before & Halfway) == 0 && (_accumulator & Halfway) != 0;
+
+            // The noise generator is a 23-bit shift register that moves
+            // along one place each time bit 19 of the oscillator goes
+            // high, taking in bits 22 and 17 exclusive-ored together.
+            if ((before & NoiseClockBit) == 0 && (_accumulator & NoiseClockBit) != 0)
+            {
+                var incoming = ((_noise >> 22) ^ (_noise >> 17)) & 1;
+                _noise = ((_noise << 1) | incoming) & 0x7FFFFF;
+            }
+        }
+
+        public void SyncTo(Voice source)
+        {
+            if ((_control & Sync) != 0 && source._passedHalfway)
+            {
+                _accumulator = 0;
+            }
+        }
+
+        // The oscillator's count as the selected waveform, twelve bits.
+        public int Waveform(Voice ringSource)
+        {
+            if ((_control & 0xF0) == 0)
+            {
+                return 0;
+            }
+
+            var output = 0xFFF;
+
+            if ((_control & Triangle) != 0)
+            {
+                // The top bit says whether the wave is on its way up or
+                // down. Ring modulation swaps in the top bit of this
+                // voice exclusive-ored with its neighbor's.
+                var falling = (_accumulator & Halfway) != 0;
+                if ((_control & Ring) != 0)
+                {
+                    falling ^= (ringSource._accumulator & Halfway) != 0;
+                }
+
+                var count = falling ? ~_accumulator : _accumulator;
+                output &= (int)((count >> 11) & 0xFFF);
+            }
+
+            if ((_control & Sawtooth) != 0)
+            {
+                output &= (int)(_accumulator >> 12);
+            }
+
+            if ((_control & Pulse) != 0)
+            {
+                var high = (_control & Test) != 0 || (_accumulator >> 12) >= _pulseWidth;
+                output &= high ? 0xFFF : 0x000;
+            }
+
+            if ((_control & Noise) != 0)
+            {
+                // Eight of the shift register's bits, scattered along
+                // its length, make the top eight bits of the output.
+                var bits =
+                    (((_noise >> 20) & 1) << 7)
+                    | (((_noise >> 18) & 1) << 6)
+                    | (((_noise >> 14) & 1) << 5)
+                    | (((_noise >> 11) & 1) << 4)
+                    | (((_noise >> 9) & 1) << 3)
+                    | (((_noise >> 5) & 1) << 2)
+                    | (((_noise >> 2) & 1) << 1)
+                    | (_noise & 1);
+                output &= (int)(bits << 4);
+            }
+
+            return output;
+        }
+
+        public void StepEnvelope()
+        {
+            var rate = _phase switch
+            {
+                Phase.Attack => _attack,
+                Phase.DecayAndSustain => _decay,
+                _ => _release,
+            };
+
+            // The counter is fifteen bits and only ever compared for an
+            // exact match. Set a faster rate after it has already gone
+            // past that rate's mark, and it has to go all the way around
+            // before it gets there. Real chips do this, and music
+            // written for them works around it.
+            _rateCounter = (_rateCounter + 1) & 0x7FFF;
+            if (_rateCounter != RatePeriods[rate])
+            {
+                return;
+            }
+
+            _rateCounter = 0;
+
+            // An attack climbs in a straight line. Decay and release fall
+            // away in a curve, done by taking steps less and less often
+            // the lower the level gets.
+            if (_phase != Phase.Attack && ++_slowdownCounter != _slowdown)
+            {
+                return;
+            }
+
+            _slowdownCounter = 0;
+
+            if (_restingAtZero)
+            {
+                return;
+            }
+
+            switch (_phase)
+            {
+                case Phase.Attack:
+                    if (Level != 0xFF)
+                    {
+                        Level++;
+                    }
+
+                    if (Level == 0xFF)
+                    {
+                        _phase = Phase.DecayAndSustain;
+                    }
+
+                    break;
+
+                case Phase.DecayAndSustain:
+                    if (Level != _sustain * 0x11)
+                    {
+                        Level--;
+                    }
+
+                    break;
+
+                default:
+                    Level--;
+                    break;
+            }
+
+            switch (Level)
+            {
+                case 0xFF:
+                    _slowdown = 1;
+                    break;
+
+                case 0x5D:
+                    _slowdown = 2;
+                    break;
+
+                case 0x36:
+                    _slowdown = 4;
+                    break;
+
+                case 0x1A:
+                    _slowdown = 8;
+                    break;
+
+                case 0x0E:
+                    _slowdown = 16;
+                    break;
+
+                case 0x06:
+                    _slowdown = 30;
+                    break;
+
+                case 0x00:
+                    _slowdown = 1;
+                    _restingAtZero = true;
+                    break;
+            }
+        }
+
+        private void WriteControl(byte value)
+        {
+            var wasGated = (_control & Gate) != 0;
+            var gated = (value & Gate) != 0;
+            _control = value;
+
+            if (gated && !wasGated)
+            {
+                _phase = Phase.Attack;
+                _restingAtZero = false;
+            }
+            else if (!gated && wasGated)
+            {
+                _phase = Phase.Release;
+            }
+        }
+    }
+}

@@ -257,6 +257,43 @@ public sealed class Commodore64Tests
         Assert.Equal(0xFF, c64.Memory.Ram[0x0002]);
     }
 
+    [Fact]
+    public void ProgramCanReachTheSoundChip()
+    {
+        // Sets voice 3 going as a sawtooth and keeps copying its
+        // oscillator to memory.
+        var c64 = new Commodore64(RomsWithKernalProgram(
+            0xA9, 0x80,        // LDA #$80
+            0x8D, 0x0F, 0xD4,  // STA $D40F   (voice 3 frequency, high byte)
+            0xA9, 0x20,        // LDA #$20
+            0x8D, 0x12, 0xD4,  // STA $D412   (sawtooth)
+            0xAD, 0x1B, 0xD4,  // LDA $D41B
+            0x85, 0x02,        // STA $02
+            0x4C, 0x0A, 0xE0)); // JMP back to the LDA $D41B
+
+        var seen = new HashSet<byte>();
+        for (var step = 0; step < 200; step++)
+        {
+            c64.Run(13);
+            seen.Add(c64.Memory.Ram[0x0002]);
+        }
+
+        Assert.InRange(seen.Count, 100, 256);
+    }
+
+    [Fact]
+    public void MachineMakesAFramesWorthOfSoundEveryFrame()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.RunFrame();
+        c64.Sid.ReadSamples(new float[44_100]);
+
+        c64.RunFrame();
+
+        // 44,100 samples a second at a shade over 50 frames a second.
+        Assert.InRange(c64.Sid.SamplesAvailable, 879, 880);
+    }
+
     // Port 2 is on port A of the first CIA and port 1 is on port B. A
     // closed switch reads as a 0.
     [Theory]

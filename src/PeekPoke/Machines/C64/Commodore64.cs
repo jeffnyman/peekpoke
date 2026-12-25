@@ -17,8 +17,8 @@ namespace PeekPoke.Machines.C64;
 /// </para>
 /// <para>
 /// This is a PAL machine, and it's still being built. So far it has a CPU,
-/// memory, the video chip, the two CIAs with their timers, a keyboard, and
-/// two joysticks. There's no sound yet.
+/// memory, the video chip, the sound chip, the two CIAs with their timers,
+/// a keyboard, and two joysticks.
 /// </para>
 /// </remarks>
 public sealed class Commodore64
@@ -42,7 +42,7 @@ public sealed class Commodore64
         ArgumentNullException.ThrowIfNull(roms);
         Memory = new C64Memory(roms);
         Vic = new VicII(Memory);
-        Memory.Attach(Vic, Cia1, Cia2);
+        Memory.Attach(Vic, Sid, Cia1, Cia2);
         Cpu = new Mos6502(Memory);
         _loadTrap = new KernalLoadTrap(Cpu, Memory);
         Reset();
@@ -56,6 +56,12 @@ public sealed class Commodore64
 
     /// <summary>The video chip.</summary>
     public VicII Vic { get; }
+
+    /// <summary>
+    /// The sound chip, at $D400. Take the sound it makes from here, with
+    /// <see cref="Sid.ReadSamples"/>.
+    /// </summary>
+    public Sid Sid { get; } = new(Sid.PalClockFrequency);
 
     /// <summary>
     /// The first CIA, at $DC00. Its ports go to the keyboard and joysticks,
@@ -122,13 +128,15 @@ public sealed class Commodore64
 
     /// <summary>
     /// Presses the reset button. The CPU restarts from the reset vector and
-    /// the ROMs are switched back in, and both CIAs are reset. RAM keeps its
+    /// the ROMs are switched back in, and the sound chip and both CIAs are
+    /// reset. RAM keeps its
     /// contents, and so does the video chip, which has no reset line of its
     /// own.
     /// </summary>
     public void Reset()
     {
         Memory.Reset();
+        Sid.Reset();
         Cia1.Reset();
         Cia2.Reset();
         Cpu.Reset();
@@ -140,6 +148,7 @@ public sealed class Commodore64
         // The video chip owns the first half of every cycle and the CPU owns
         // the second, so the chip goes first and the CPU sees the result.
         Vic.Tick();
+        Sid.Tick();
         Cia1.Tick();
         Cia2.Tick();
 

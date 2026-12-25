@@ -39,6 +39,7 @@ public sealed class C64Memory : IBus, IVicMemory
     private readonly byte[] _kernal;
     private readonly byte[] _character;
     private VicII? _vic;
+    private Sid? _sid;
     private Cia? _cia1;
     private Cia? _cia2;
 
@@ -160,12 +161,14 @@ public sealed class C64Memory : IBus, IVicMemory
         _ram[address] = value;
     }
 
-    // Puts the video chip's registers at $D000-$D3FF and the two CIAs at
-    // $DC00 and $DD00. The video chip and the memory each need the other, so
-    // one of them has to be handed over after the fact, and it's this one.
-    internal void Attach(VicII vic, Cia cia1, Cia cia2)
+    // Puts the video chip's registers at $D000-$D3FF, the sound chip's at
+    // $D400-$D7FF, and the two CIAs at $DC00 and $DD00. The video chip and
+    // the memory each need the other, so one of them has to be handed over
+    // after the fact, and it's this one.
+    internal void Attach(VicII vic, Sid sid, Cia cia1, Cia cia2)
     {
         _vic = vic;
+        _sid = sid;
         _cia1 = cia1;
         _cia2 = cia2;
     }
@@ -214,6 +217,11 @@ public sealed class C64Memory : IBus, IVicMemory
             return _vic.Read(address);
         }
 
+        if (address <= 0xD7FF && _sid is not null)
+        {
+            return _sid.Read(address);
+        }
+
         // Color RAM is only four bits wide. The top half of the byte isn't
         // driven by anything, so it comes back as whatever was on the bus.
         if (address is >= 0xD800 and <= 0xDBFF)
@@ -241,6 +249,12 @@ public sealed class C64Memory : IBus, IVicMemory
         if (address <= 0xD3FF)
         {
             _vic?.Write(address, value);
+            return;
+        }
+
+        if (address <= 0xD7FF)
+        {
+            _sid?.Write(address, value);
             return;
         }
 
