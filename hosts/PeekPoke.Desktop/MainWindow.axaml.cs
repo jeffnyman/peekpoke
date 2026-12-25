@@ -110,23 +110,26 @@ public partial class MainWindow : Window
     {
         // Leave Alt alone, so the menus can still be reached from the
         // keyboard.
-        if (_c64 is null || e.KeyModifiers.HasFlag(KeyModifiers.Alt) || KeyMap.For(e.PhysicalKey).Count == 0)
+        if (_c64 is null || e.KeyModifiers.HasFlag(KeyModifiers.Alt) || !HasAPartToPlay(e.PhysicalKey))
         {
             base.OnKeyDown(e);
             return;
         }
 
         _held.Add(e.PhysicalKey);
-        UpdateKeyboard();
+        UpdateInputs();
         e.Handled = true;
     }
+
+    private static bool HasAPartToPlay(PhysicalKey key) =>
+        KeyMap.For(key).Count != 0 || JoystickMap.For(key, arrowsToo: true) != JoystickSwitches.None;
 
     /// <inheritdoc />
     protected override void OnKeyUp(KeyEventArgs e)
     {
         if (_held.Remove(e.PhysicalKey))
         {
-            UpdateKeyboard();
+            UpdateInputs();
             e.Handled = true;
             return;
         }
@@ -139,28 +142,44 @@ public partial class MainWindow : Window
     private void OnDeactivated(object? sender, EventArgs e)
     {
         _held.Clear();
-        UpdateKeyboard();
+        UpdateInputs();
     }
 
-    // Works the C64's keyboard out afresh from everything that's held
-    // down. Some PC keys hold down two C64 keys, and two PC keys can
-    // share one, so letting go of a PC key can't simply let go of its
-    // C64 keys.
-    private void UpdateKeyboard()
+    private void OnJoystickChanged(object? sender, RoutedEventArgs e) => UpdateInputs();
+
+    // Works the C64's keyboard and joysticks out afresh from everything
+    // that's held down. Some PC keys hold down two C64 keys, and two PC
+    // keys can share one, so letting go of a PC key can't simply let go
+    // of its C64 keys.
+    private void UpdateInputs()
     {
         if (_c64 is null)
         {
             return;
         }
 
+        var arrowsSteer = ArrowKeysSteer.IsChecked && !JoystickUnplugged.IsChecked;
+        var stick = JoystickSwitches.None;
+
         _c64.Keyboard.ReleaseAll();
         foreach (var held in _held)
         {
+            var switches = JoystickMap.For(held, arrowsSteer);
+            if (switches != JoystickSwitches.None)
+            {
+                // A key that's steering isn't also typing.
+                stick |= switches;
+                continue;
+            }
+
             foreach (var key in KeyMap.For(held))
             {
                 _c64.Keyboard.Press(key);
             }
         }
+
+        _c64.Joystick1.Closed = JoystickInPort1.IsChecked ? stick : JoystickSwitches.None;
+        _c64.Joystick2.Closed = JoystickInPort2.IsChecked ? stick : JoystickSwitches.None;
     }
 
     private void OnAnimationFrame(TimeSpan time)
