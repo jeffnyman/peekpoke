@@ -257,6 +257,95 @@ public sealed class Commodore64Tests
         Assert.Equal(0xFF, c64.Memory.Ram[0x0002]);
     }
 
+    // Port 2 is on port A of the first CIA and port 1 is on port B. A
+    // closed switch reads as a 0.
+    [Theory]
+    [InlineData(JoystickSwitches.Up, 0xFE)]
+    [InlineData(JoystickSwitches.Down, 0xFD)]
+    [InlineData(JoystickSwitches.Left, 0xFB)]
+    [InlineData(JoystickSwitches.Right, 0xF7)]
+    [InlineData(JoystickSwitches.Fire, 0xEF)]
+    [InlineData(JoystickSwitches.Up | JoystickSwitches.Right | JoystickSwitches.Fire, 0xE6)]
+    public void EachJoystickShowsUpOnItsOwnPort(JoystickSwitches switches, byte expected)
+    {
+        var two = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        two.Joystick2.Closed = switches;
+        two.Tick();
+
+        Assert.Equal(expected, two.Memory.Read(0xDC00));
+        Assert.Equal(0xFF, two.Memory.Read(0xDC01));
+
+        var one = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        one.Joystick1.Closed = switches;
+        one.Tick();
+
+        Assert.Equal(0xFF, one.Memory.Read(0xDC00));
+        Assert.Equal(expected, one.Memory.Read(0xDC01));
+    }
+
+    [Fact]
+    public void LettingGoOfTheJoystickLetsTheWiresBackUp()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Joystick2.Press(JoystickSwitches.Fire);
+        c64.Tick();
+        c64.Joystick2.Release(JoystickSwitches.Fire);
+        c64.Tick();
+
+        Assert.Equal(0xFF, c64.Memory.Read(0xDC00));
+    }
+
+    // A switch connects its wire straight to ground, which wins over the
+    // CIA trying to hold that wire high.
+    [Fact]
+    public void JoystickPullsItsWireLowEvenWhenTheCiaDrivesItHigh()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Memory.Write(0xDC02, 0xFF);
+        c64.Memory.Write(0xDC00, 0xFF);
+        c64.Joystick2.Press(JoystickSwitches.Fire);
+        c64.Tick();
+
+        Assert.Equal(0xEF, c64.Memory.Read(0xDC00));
+    }
+
+    // Port 1's fire button is on the same port B wire as the space bar.
+    // To a program scanning the keyboard, the two look exactly alike.
+    [Fact]
+    public void JoystickInPortOneLooksLikeKeysBeingPressed()
+    {
+        var withSpace = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        var withFire = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        withSpace.Keyboard.Press(C64Key.Space);
+        withFire.Joystick1.Press(JoystickSwitches.Fire);
+
+        foreach (var c64 in new[] { withSpace, withFire })
+        {
+            // Pull the space bar's port A wire low, as a scan would.
+            c64.Memory.Write(0xDC02, 0xFF);
+            c64.Memory.Write(0xDC00, 0x7F);
+            c64.Tick();
+        }
+
+        Assert.Equal(0xEF, withSpace.Memory.Read(0xDC01));
+        Assert.Equal(0xEF, withFire.Memory.Read(0xDC01));
+    }
+
+    // The joystick's ground gets through a held key to the wire on the
+    // other side of it, which is how a joystick and a key together can
+    // look like the other joystick.
+    [Fact]
+    public void JoystickGroundsWhateverAHeldKeyJoinsItsWireTo()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Keyboard.Press(C64Key.Space);
+        c64.Joystick1.Press(JoystickSwitches.Fire);
+        c64.Tick();
+
+        Assert.Equal(0x7F, c64.Memory.Read(0xDC00));
+        Assert.Equal(0xEF, c64.Memory.Read(0xDC01));
+    }
+
     [Fact]
     public void RestoreKeyReachesTheCpuAsNmiOncePerPress()
     {
