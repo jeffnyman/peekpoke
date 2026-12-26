@@ -92,6 +92,8 @@ The same script fetches Wolfgang Lorenz's C64 emulator test suite, which is publ
 
 The video chip gets the same treatment from a different source: a couple of dozen test programs out of the [VICE project's collection](https://sourceforge.net/p/vice-emu/code/HEAD/tree/testprogs/), fetched by the same script. These are programs that run on a C64, not emulator code, and several carry results measured on real machines. They cover sprite timing, collisions, and what the chip does with the bus cycle by cycle. A few of them take a long while and sit behind `PEEKPOKE_SLOW_TESTS=1` as well.
 
+The sound chip has its own section of that collection, and 35 of its programs run here too. They can't hear anything, so they stick to what a program can read back from the chip: the third voice's oscillator and envelope. Within that they're thorough, down to which cycle an envelope step lands on. The ones that don't pass yet all turn on what happens when you select the noise waveform together with another one, which the real chip handles in a strange and partly random way.
+
 A few tests boot the machine with the original Commodore ROMs, and both of those suites are among them, since their programs lean on the KERNAL and BASIC to print and load. Those aren't in the repo either, for a different reason: they're under copyright. If you have the BASIC, KERNAL, and character ROM images, drop them into a `roms/` directory at the top of the repo, which git also ignores, or point the `PEEKPOKE_ROMS` environment variable at wherever you keep them. Without them, those tests are skipped. CI never has them, so those tests only ever run on a developer's machine.
 
 ## License
