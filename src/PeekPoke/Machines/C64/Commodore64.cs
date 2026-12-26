@@ -205,6 +205,10 @@ public sealed class Commodore64
         var portA = (byte)(Cia1.PortAOutput & ~(int)Joystick2.Closed);
         var portB = (byte)(Cia1.PortBOutput & ~(int)Joystick1.Closed);
         (Cia1.PortAInput, Cia1.PortBInput) = Keyboard.Scan(portA, portB);
+
+        // The fire button wire of control port 1 doubles as the light pen
+        // input of the video chip.
+        Vic.LightPenLow = (Cia1.PortB & 0x10) == 0;
     }
 
     // The serial bus has a clock line and a data line, and any device can

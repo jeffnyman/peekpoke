@@ -5,15 +5,21 @@ namespace PeekPoke.Chips;
 /// </summary>
 /// <remarks>
 /// <para>
-/// This is still an early version. It keeps the raster beam moving, raises
-/// the raster interrupt, and draws all of the chip's text and bitmap modes
-/// with their borders, eight pixels per cycle, fetching from memory on the
-/// same cycles the real chip does, with all eight sprites on top, and it
-/// holds the CPU off the bus while it fetches a row of text or a sprite's
-/// data. Where the chip's documentation runs out, the timing here follows
-/// what published test programs measured on real machines. What's still
-/// approximate is how many pixels into a cycle a change to most registers
-/// lands.
+/// It keeps the raster beam moving, raises the raster interrupt, and
+/// draws all of the chip's text and bitmap modes with their borders, eight
+/// pixels per cycle, fetching from memory on the same cycles the real chip
+/// does, with all eight sprites on top, and it holds the CPU off the bus
+/// while it fetches a row of text or a sprite's data. It has the light pen
+/// latch too.
+/// </para>
+/// <para>
+/// Where the chip's documentation runs out, the timing here follows what
+/// published test programs show on real machines: which pixel of a cycle
+/// a register change lands on, what the chip reads when a program makes
+/// it fetch at a moment it can't have the bus, and the various ways its
+/// counters can be tripped up. A handful of those programs still don't
+/// come out right, mostly ones that switch graphics mode in the middle
+/// of a character. There's no NTSC version of the chip yet.
 /// </para>
 /// <para>
 /// One thing that's easy to miss: the real chip has no reset pin. Its
@@ -67,6 +73,10 @@ public sealed class VicII
     private const int FirstStolenCycle = 15;
     private const int LastStolenCycle = 54;
 
+    // How far into a cycle the beam is, in pixels, by the time a pulse
+    // on the light pen input registers.
+    private const int LightPenDelay = 4;
+
     private const int FirstBadLine = 0x30;
     private const int LastBadLine = 0xF7;
 
@@ -107,10 +117,16 @@ public sealed class VicII
     private const byte RasterInterrupt = 0x01;
     private const byte SpriteDataInterrupt = 0x02;
     private const byte SpriteSpriteInterrupt = 0x04;
+    private const byte LightPenInterrupt = 0x08;
     private const byte InterruptSources = 0x0F;
 
     private readonly byte[] _registers = new byte[RegisterCount];
     private readonly byte[] _frame = new byte[FrameWidth * FrameHeight];
+
+    // The color registers as the picture sees them, which is a pixel
+    // behind what was last written.
+    private readonly byte[] _colors = new byte[RegisterCount];
+    private bool _colorsChanged;
     private readonly IVicMemory _memory;
 
     // One text row's worth of character codes and colors. The chip fetches
@@ -136,7 +152,11 @@ public sealed class VicII
     private int _vcBase;
     private int _rc;
     private int _vmli;
+    private bool _rasterMatched;
     private bool _displayState;
+
+    // The display state as the picture fetch sees it, a cycle behind.
+    private bool _displayStateFetched;
     private bool _badLinesEnabled;
     private byte _refresh = 0xFF;
 
@@ -189,6 +209,37 @@ public sealed class VicII
     private byte _spriteFetchComplete;
     private byte _spriteFrozen;
     private byte _spriteExpandFlop = 0xFF;
+
+    // Sprites whose data position was scrambled this line by a badly
+    // timed write, and sprites that only started fetching a cycle ago.
+    private byte _spriteCrunched;
+    private byte _spriteJustStarted;
+
+    // The sprite registers as the pixel pipeline sees them. A change to
+    // the sideways stretch or the priority gets there six pixels into the
+    // cycle it's written in, and a change to multicolor seven.
+    private byte _spriteExpandXShown;
+    private byte _spriteBehindShown;
+    private byte _spriteMulticolorShown;
+
+    // How many cycles in a row the chip has been asking for the bus. The
+    // CPU isn't out of the way until the fourth.
+    private int _cyclesBusWanted;
+
+    // What the chip's own data pins saw during the CPU's half of the
+    // cycle, and the reads that are waiting to be filled in from it: a
+    // byte of some sprite's data, or the color of one cell of the row.
+    private byte _cpuHalfData = 0xFF;
+    private int _spriteByteOwed = -1;
+    private int _spriteByteOwedShift;
+    private int _colorOwedFromCpu = -1;
+
+    // The light pen: the state of its input, whether it has already
+    // latched this frame, and what it latched.
+    private bool _lightPenLow;
+    private bool _lightPenUsed;
+    private byte _lightPenX;
+    private byte _lightPenY;
     private byte _spriteSpriteCollisions;
     private byte _spriteDataCollisions;
     private int _spriteSpriteHold;
@@ -197,6 +248,36 @@ public sealed class VicII
     // The two flip-flops that decide where the border is drawn.
     private bool _mainBorder = true;
     private bool _verticalBorder = true;
+
+    // Set for a line that began inside the top or bottom border. No
+    // picture data gets loaded on such a line.
+    private bool _graphicsHeld = true;
+
+    // The horizontal scroll as the pixel pipeline sees it. A new value
+    // doesn't get there until the cycle after it's written.
+    private int _xScroll;
+
+    // The width of the picture as the border sees it, a pixel behind
+    // what was written.
+    private bool _fortyColumnsShown;
+
+    // The graphics mode as the pixel pipeline sees it. The three mode bits
+    // each get there a few pixels after they're written, and switching
+    // multicolor on or off changes the colors before it changes how the
+    // pixels are paired up.
+    private bool _extendedColorShown;
+    private bool _bitmapShown;
+    private bool _multicolorShown;
+    private bool _pixelsPaired;
+    private bool _pairingWanted;
+    private bool _multicolorBlanks;
+    private bool _bitmapPairsShown;
+    private bool _pairsWhole;
+
+    // Bitmap and extended color mode as they were for the last fetch.
+    // Both are slow to let go of the address lines.
+    private bool _bitmapFetchedLast;
+    private bool _extendedFetchedLast;
 
     /// <summary>Creates a video chip that reads from the given memory.</summary>
     /// <param name="memory">Memory as the chip sees it.</param>
@@ -268,6 +349,32 @@ public sealed class VicII
     /// address where nothing answers.
     /// </remarks>
     public byte BusData { get; private set; }
+
+    /// <summary>
+    /// Whether the light pen input is being pulled low.
+    /// </summary>
+    /// <remarks>
+    /// The moment this line goes low, the chip notes where the beam is
+    /// and keeps that in two registers. It does this once per frame; any
+    /// further pulses before the next frame starts are ignored.
+    /// </remarks>
+    public bool LightPenLow
+    {
+        get => _lightPenLow;
+        set
+        {
+            if (value && !_lightPenLow && !_lightPenUsed)
+            {
+                var x = FirstDisplayX + ((_cycle + 1 - FirstDisplayCycle) * 8) + LightPenDelay;
+                _lightPenX = (byte)(((x + PixelsPerLine) % PixelsPerLine) >> 1);
+                _lightPenY = (byte)_line;
+                _lightPenUsed = true;
+                _interruptLatch |= LightPenInterrupt;
+            }
+
+            _lightPenLow = value;
+        }
+    }
 
     /// <summary>How many complete frames the chip has drawn.</summary>
     public long FrameCount { get; private set; }
@@ -346,11 +453,22 @@ public sealed class VicII
             }
         }
 
-        // The raster compare happens at the very start of each line, except
-        // on line zero, where the chip is a cycle late.
-        if (_cycle == (_line == 0 ? 1 : 0) && _line == _rasterCompare)
+        // The raster compare is looked at once a cycle, and the interrupt
+        // fires when it goes from not matching to matching. That's
+        // normally at the very start of a line. Line zero is the
+        // exception: the chip is a cycle late in starting to count it.
+        var rasterMatches = (_line == 0 && _cycle == 0 ? LinesPerFrame - 1 : _line) == _rasterCompare;
+        if (rasterMatches && !_rasterMatched)
         {
             _interruptLatch |= RasterInterrupt;
+        }
+
+        _rasterMatched = rasterMatches;
+
+        UpdateVerticalBorder();
+        if (_cycle == 0)
+        {
+            _graphicsHeld = _verticalBorder;
         }
 
         // The chip's documentation numbers the cycles of a line from 1, and
@@ -362,6 +480,7 @@ public sealed class VicII
             _vcBase = 0;
             _badLinesEnabled = false;
             _refresh = 0xFF;
+            _lightPenUsed = false;
         }
 
         // Whether the display is switched on is decided once per frame, by
@@ -370,6 +489,10 @@ public sealed class VicII
         {
             _badLinesEnabled = true;
         }
+
+        // The picture fetch is a cycle behind in noticing that the display
+        // state has come on.
+        _displayStateFetched = _displayState;
 
         var badLine = BadLine;
         if (badLine)
@@ -388,6 +511,11 @@ public sealed class VicII
         }
 
         UpdateSprites(cycle);
+
+        // The CPU gets three cycles to get off the bus once it's asked.
+        // Until they're up, anything the chip tries to read in the CPU's
+        // half of a cycle comes back as $FF.
+        _cyclesBusWanted = BusAvailable ? 0 : _cyclesBusWanted + 1;
 
         if (cycle == 58)
         {
@@ -426,12 +554,27 @@ public sealed class VicII
             BusData = _memory.ReadVideo(0x3FFF);
         }
 
+        _bitmapFetchedLast = Bitmap;
+        _extendedFetchedLast = ExtendedColor;
+
         FetchSprite(cycle);
 
         if (cycle is >= FirstStolenCycle and <= LastStolenCycle && badLine)
         {
-            _rowCharacters[_vmli] = _memory.ReadVideo((ushort)(VideoMatrixBase | _vc));
-            _rowColors[_vmli] = (byte)(_memory.ReadColor((ushort)_vc) & 0x0F);
+            if (_cyclesBusWanted > 3)
+            {
+                _rowCharacters[_vmli] = _memory.ReadVideo((ushort)(VideoMatrixBase | _vc));
+                _rowColors[_vmli] = (byte)(_memory.ReadColor((ushort)_vc) & 0x0F);
+            }
+            else
+            {
+                // A row fetch that starts partway along the line finds the
+                // CPU still on the bus. The chip reads anyway, and gets
+                // $FF for the character and, for the color, the low half
+                // of whatever the CPU is reading at the time.
+                _rowCharacters[_vmli] = 0xFF;
+                _colorOwedFromCpu = _vmli;
+            }
         }
     }
 
@@ -441,6 +584,23 @@ public sealed class VicII
     {
         var cycle = _cycle + 1;
         _drawOwed = false;
+
+        // What the chip's data pins saw in the CPU's half of the cycle:
+        // the byte going to or from one of its own registers, or all ones
+        // if the CPU was busy elsewhere.
+        if (_spriteByteOwed >= 0)
+        {
+            _spriteFetched[_spriteByteOwed] |= _cpuHalfData << _spriteByteOwedShift;
+            _spriteByteOwed = -1;
+        }
+
+        _cpuHalfData = 0xFF;
+
+        if (_colorOwedFromCpu >= 0)
+        {
+            _rowColors[_colorOwedFromCpu] = (byte)(_memory.CpuData & 0x0F);
+            _colorOwedFromCpu = -1;
+        }
 
         DrawEightPixels(cycle);
 
@@ -454,11 +614,7 @@ public sealed class VicII
         }
 
         LatchSpritePositions();
-
-        if (cycle == CyclesPerLine)
-        {
-            UpdateVerticalBorder();
-        }
+        _xScroll = XScroll;
     }
 
     // The bookkeeping that decides, line by line, which sprites are being
@@ -486,7 +642,7 @@ public sealed class VicII
             case 16:
                 for (var sprite = 0; sprite < SpriteCount; sprite++)
                 {
-                    if ((_spriteExpandFlop & (1 << sprite)) != 0)
+                    if ((_spriteExpandFlop & ~_spriteCrunched & (1 << sprite)) != 0)
                     {
                         _spriteMcBase[sprite] = (_spriteMcBase[sprite] + 1) & 0x3F;
                     }
@@ -497,15 +653,26 @@ public sealed class VicII
                     }
                 }
 
+                _spriteCrunched = 0;
+
                 break;
 
             // A sprite starts when the beam reaches its Y coordinate. The
             // chip looks twice, in this cycle and the next.
             case 55:
             case 56:
+                // A stretched sprite shows each line of its data twice,
+                // which it does by only moving on every other line. The
+                // register is read late enough that a write during cycle
+                // 55 still counts. A sprite that started a moment ago is
+                // left alone.
                 if (cycle == 55)
                 {
-                    _spriteExpandFlop ^= _registers[SpriteExpandY];
+                    _spriteJustStarted = 0;
+                }
+                else
+                {
+                    _spriteExpandFlop ^= (byte)(_registers[SpriteExpandY] & ~_spriteJustStarted);
                     _spriteExpandFlop |= (byte)~_registers[SpriteExpandY];
                 }
 
@@ -517,6 +684,7 @@ public sealed class VicII
                         && (_spriteFetching & bit) == 0)
                     {
                         _spriteFetching |= bit;
+                        _spriteJustStarted |= bit;
                         _spriteMcBase[sprite] = 0;
                         if ((_registers[SpriteExpandY] & bit) != 0)
                         {
@@ -551,8 +719,10 @@ public sealed class VicII
             {
                 _spriteShowing &= (byte)~bit;
             }
-            else if (_registers[(sprite * 2) + 1] == raster)
+            else if (_registers[(sprite * 2) + 1] == raster && (_registers[SpriteEnable] & bit) != 0)
             {
+                // Still has to be switched on at this point, even though
+                // its data is being fetched regardless.
                 _spriteShowing |= bit;
             }
         }
@@ -615,25 +785,47 @@ public sealed class VicII
         {
             _spritePointer[sprite] = _memory.ReadVideo((ushort)(VideoMatrixBase | 0x3F8 | sprite));
             BusData = _spritePointer[sprite];
-            if ((_spriteFetching & bit) != 0)
-            {
-                _spriteFetched[sprite] = ReadSpriteData(sprite) << 16;
-            }
-        }
-        else if ((_spriteFetching & bit) == 0)
-        {
-            BusData = _memory.ReadVideo(0x3FFF);
+            _spriteFetched[sprite] = 0;
+            ReadSpriteDataInCpuHalf(sprite, 16);
         }
         else
         {
-            var middle = ReadSpriteData(sprite);
+            // A sprite that isn't being fetched gets a line of data all
+            // the same. The middle byte is whatever sits at the top of
+            // the chip's window, which it reads when it has nothing
+            // better to do.
+            var fetching = (_spriteFetching & bit) != 0;
+            var middle = fetching ? ReadSpriteData(sprite) : _memory.ReadVideo(0x3FFF);
             BusData = (byte)middle;
             _spriteFetched[sprite] |= middle << 8;
-            _spriteFetched[sprite] |= ReadSpriteData(sprite);
+            ReadSpriteDataInCpuHalf(sprite, 0);
 
             // With all three bytes in, the line is ready to be drawn.
             _spriteFetchComplete |= bit;
         }
+    }
+
+    // The first and third bytes of a sprite's line are read in the CPU's
+    // half of the cycle. That only gets at memory if the sprite is being
+    // fetched and the CPU has had its three cycles to get off the bus.
+    // Otherwise the chip takes whatever is on its own data pins once the
+    // CPU has had its turn, which isn't known yet.
+    private void ReadSpriteDataInCpuHalf(int sprite, int shift)
+    {
+        var fetching = (_spriteFetching & (1 << sprite)) != 0;
+        if (fetching && _cyclesBusWanted > 3)
+        {
+            _spriteFetched[sprite] |= ReadSpriteData(sprite) << shift;
+            return;
+        }
+
+        if (fetching)
+        {
+            _spriteMc[sprite] = (_spriteMc[sprite] + 1) & 0x3F;
+        }
+
+        _spriteByteOwed = sprite;
+        _spriteByteOwedShift = shift;
     }
 
     private int ReadSpriteData(int sprite)
@@ -699,12 +891,16 @@ public sealed class VicII
             if (!_spriteSecondHalfOfPixel[sprite])
             {
                 var shifter = _spriteShifter[sprite];
-                if ((_registers[SpriteMulticolor] & bit) == 0)
+                if ((_spriteMulticolorShown & bit) == 0)
                 {
                     // Written as a pair so both kinds of sprite can share
                     // the color lookup: a lit pixel is the sprite's own
                     // color, which is pair 2.
                     _spritePixel[sprite] = (shifter >> 22) & 2;
+
+                    // Should the sprite turn multicolor part way along,
+                    // its next pixel counts as the back half of a pair.
+                    _spriteSecondHalfOfPair[sprite] = true;
                 }
                 else
                 {
@@ -720,7 +916,7 @@ public sealed class VicII
             }
 
             _spriteSecondHalfOfPixel[sprite] =
-                (_registers[SpriteExpandX] & bit) != 0 && !_spriteSecondHalfOfPixel[sprite];
+                (_spriteExpandXShown & bit) != 0 && !_spriteSecondHalfOfPixel[sprite];
 
             if (_spritePixel[sprite] != 0)
             {
@@ -769,9 +965,9 @@ public sealed class VicII
 
     private byte SpriteColor(int sprite) => _spritePixel[sprite] switch
     {
-        1 => _registers[SpriteSharedColor],
-        2 => _registers[FirstSpriteColor + sprite],
-        _ => _registers[SpriteSharedColor + 1],
+        1 => _colors[SpriteSharedColor],
+        2 => _colors[FirstSpriteColor + sprite],
+        _ => _colors[SpriteSharedColor + 1],
     };
 
     // Whether a pixel counts as part of the picture rather than the
@@ -780,12 +976,7 @@ public sealed class VicII
     // colors count and two don't.
     private bool IsForeground(bool bit, int pair)
     {
-        if (_verticalBorder)
-        {
-            return false;
-        }
-
-        var doubleWide = Multicolor && (Bitmap || (_shifterColor & 0x08) != 0);
+        var doubleWide = _multicolorShown && (_bitmapShown || (_shifterColor & 0x08) != 0);
         return doubleWide ? (pair & 2) != 0 : bit;
     }
 
@@ -806,13 +997,25 @@ public sealed class VicII
         // bits of the code are busy picking a background color.
         var mask = ExtendedColor ? 0x39FF : 0x3FFF;
 
-        if (_displayState)
+        // A ROM goes on seeing those two lines held low for one more
+        // cycle after extended color is switched off. RAM doesn't.
+        var romMask = ExtendedColor || _extendedFetchedLast ? 0x39FF : 0x3FFF;
+
+        if (_displayStateFetched)
         {
             var character = _rowCharacters[_vmli];
-            var address = Bitmap
-                ? (CharacterBase & 0x2000) | (_vc << 3) | _rc
-                : CharacterBase | (character << 3) | _rc;
-            _fetchedData = _memory.ReadVideo((ushort)(address & mask));
+            var bitmapAddress = (CharacterBase & 0x2000) | (_vc << 3) | _rc;
+            var address = (Bitmap ? bitmapAddress : CharacterBase | (character << 3) | _rc) & mask;
+
+            // The bitmap's address is slow to let go. If the last cycle
+            // was in bitmap mode, the chip starts this one still putting
+            // out the address that mode would have, and only gets around
+            // to the new one partway through.
+            var early = _bitmapFetchedLast ? bitmapAddress & mask : address;
+            var late = address & romMask;
+            _fetchedData = early == address && late == address
+                ? _memory.ReadVideo((ushort)address)
+                : _memory.ReadVideoChanging((ushort)early, (ushort)late);
             _fetchedCharacter = character;
             _fetchedColor = _rowColors[_vmli];
             _vc = (_vc + 1) & 0x3FF;
@@ -834,32 +1037,105 @@ public sealed class VicII
         var row = _line - FirstFrameLine;
         var rowVisible = row is >= 0 and < FrameHeight;
 
-        var left = FortyColumns ? 24 : 31;
-        var right = FortyColumns ? 344 : 335;
-        var top = TwentyFiveRows ? 51 : 55;
-        var bottom = TwentyFiveRows ? 251 : 247;
-        var xScroll = XScroll;
+        var left = _fortyColumnsShown ? 24 : 31;
+        var right = _fortyColumnsShown ? 344 : 335;
+        var xScroll = _xScroll;
         var spritesActive = (_spriteShowing | _spriteShifting) != 0;
 
         for (var pixel = 0; pixel < 8; pixel++, x = (x + 1) % PixelsPerLine)
         {
+            // A new color takes a pixel to show up.
+            if (pixel == 1 && _colorsChanged)
+            {
+                _registers.AsSpan(FirstColorRegister).CopyTo(_colors.AsSpan(FirstColorRegister));
+                _colorsChanged = false;
+            }
+
             // The horizontal scroll works by delaying the moment the next
             // eight pixels are loaded into the shifter.
             if (_pending && pixel == xScroll)
             {
-                _shifter = _pendingData;
-                _shifterCharacter = _pendingCharacter;
-                _shifterColor = _pendingColor;
+                if (!_graphicsHeld)
+                {
+                    _shifter = _pendingData;
+                    _shifterCharacter = _pendingCharacter;
+                    _shifterColor = _pendingColor;
+                }
+
                 _pending = false;
                 _secondHalfOfPair = false;
+                _pairsWhole = _pixelsPaired;
             }
 
-            if (!_secondHalfOfPair)
+            // A change of graphics mode reaches the picture partway
+            // through the cycle, and not all of it at once.
+            switch (pixel)
             {
-                _pixelPair = _shifter >> 6;
+                case 0:
+                    _pairingWanted &= _multicolorShown;
+                    _pairsWhole = _pixelsPaired && _pairingWanted;
+                    break;
+
+                case 4:
+                    _extendedColorShown |= ExtendedColor;
+                    _bitmapShown |= Bitmap;
+                    _bitmapPairsShown |= Bitmap;
+                    _multicolorShown = Multicolor;
+                    _multicolorBlanks |= Multicolor;
+                    break;
+
+                case 5:
+                    _multicolorBlanks &= Multicolor;
+                    _bitmapPairsShown = Bitmap;
+
+                    // With extended color on as well, bitmap mode lets
+                    // go a pixel sooner than it does by itself.
+                    if (_extendedColorShown && !Bitmap)
+                    {
+                        _bitmapShown = false;
+                    }
+
+                    break;
+
+                case 6:
+                    _spriteExpandXShown = _registers[SpriteExpandX];
+                    _spriteBehindShown = _registers[SpriteBehindGraphics];
+                    _extendedColorShown &= ExtendedColor;
+                    _bitmapShown &= Bitmap;
+                    _pairingWanted = Multicolor || (_pixelsPaired && _extendedColorShown);
+                    _pixelsPaired |= _pairingWanted;
+                    break;
+
+                case 7:
+                    _spriteMulticolorShown = _registers[SpriteMulticolor];
+                    break;
             }
 
-            _secondHalfOfPair = !_secondHalfOfPair;
+            // Pairing stops only once the pair in progress is finished.
+            if (!_pairingWanted && !_secondHalfOfPair)
+            {
+                _pixelsPaired = false;
+            }
+
+            if (!_pixelsPaired || !(_bitmapShown || (_shifterColor & 0x08) != 0))
+            {
+                _pixelPair = (_shifter >> 6) & 2;
+            }
+            else if (!_secondHalfOfPair)
+            {
+                _pixelPair = _pairsWhole ? _shifter >> 6 : (_shifter >> 6) & 2;
+            }
+
+            // The count of which half of a pair this is only runs while
+            // pixels are being paired at all.
+            _secondHalfOfPair = _pixelsPaired && !_secondHalfOfPair;
+
+            if (pixel == 1 && _fortyColumnsShown != FortyColumns)
+            {
+                _fortyColumnsShown = FortyColumns;
+                left = _fortyColumnsShown ? 24 : 31;
+                right = _fortyColumnsShown ? 344 : 335;
+            }
 
             if (x == right)
             {
@@ -868,22 +1144,13 @@ public sealed class VicII
 
             if (x == left)
             {
-                if (_line == bottom)
-                {
-                    _verticalBorder = true;
-                }
-                else if (_line == top && DisplayEnabled)
-                {
-                    _verticalBorder = false;
-                }
-
                 if (!_verticalBorder)
                 {
                     _mainBorder = false;
                 }
             }
 
-            var bit = (_shifter & 0x80) != 0;
+            var bit = (_pixelPair & 2) != 0;
             _shifter <<= 1;
 
             if (pixel == 4 && cycle == FirstSpriteCycle)
@@ -922,20 +1189,16 @@ public sealed class VicII
             byte color;
             if (_mainBorder)
             {
-                color = _registers[FirstColorRegister];
+                color = _colors[FirstColorRegister];
             }
             else if (sprite >= 0
-                && ((_registers[SpriteBehindGraphics] & (1 << sprite)) == 0 || !IsForeground(bit, _pixelPair)))
+                && ((_spriteBehindShown & (1 << sprite)) == 0 || !IsForeground(bit, _pixelPair)))
             {
                 // Which sprite wins is settled among the sprites first, and
                 // only then does the winner go in front of or behind the
                 // picture. So a sprite that's behind the picture can hide
                 // one that would otherwise have been in front of it.
                 color = SpriteColor(sprite);
-            }
-            else if (_verticalBorder)
-            {
-                color = _registers[BackgroundColor];
             }
             else
             {
@@ -956,38 +1219,43 @@ public sealed class VicII
 
         // Extended color can't be combined with either of the other two.
         // Ask for it anyway and the chip draws nothing but black.
-        if (ExtendedColor && (Bitmap || Multicolor))
+        if (_extendedColorShown && (_bitmapShown || _multicolorBlanks))
         {
             return 0;
         }
 
-        if (Bitmap)
+        if (_bitmapShown)
         {
             // A bitmap has no characters, so the screen memory byte is free
             // to hold two colors for the cell, one in each half.
-            if (!Multicolor)
+            if (!_multicolorShown)
             {
                 return (byte)(bit ? character >> 4 : character & 0x0F);
             }
 
-            return pair switch
+            // On the way out of bitmap mode, the paired pixels go back
+            // to their text colors a pixel ahead of everything else.
+            if (_bitmapPairsShown)
             {
-                0 => _registers[BackgroundColor],
-                1 => (byte)(character >> 4),
-                2 => (byte)(character & 0x0F),
-                _ => color,
-            };
+                return pair switch
+                {
+                    0 => _colors[BackgroundColor],
+                    1 => (byte)(character >> 4),
+                    2 => (byte)(character & 0x0F),
+                    _ => color,
+                };
+            }
         }
 
         // Multicolor text is decided cell by cell. The top bit of the cell's
         // color switches it on, which leaves only eight colors to pick from.
-        if (Multicolor && (color & 0x08) != 0)
+        if (_multicolorShown && (color & 0x08) != 0)
         {
             return pair switch
             {
-                0 => _registers[BackgroundColor],
-                1 => _registers[BackgroundColor + 1],
-                2 => _registers[BackgroundColor + 2],
+                0 => _colors[BackgroundColor],
+                1 => _colors[BackgroundColor + 1],
+                2 => _colors[BackgroundColor + 2],
                 _ => (byte)(color & 0x07),
             };
         }
@@ -999,11 +1267,13 @@ public sealed class VicII
 
         // In extended color text the top two bits of the character code
         // pick one of four background colors.
-        return _registers[BackgroundColor + (ExtendedColor ? character >> 6 : 0)];
+        return _colors[BackgroundColor + (_extendedColorShown ? character >> 6 : 0)];
     }
 
-    // The top and bottom borders are switched at the end of a line, so that
-    // they always cover whole lines.
+    // Decides whether the beam is in the top or bottom border. The chip
+    // checks on every cycle, so a program that changes the row count
+    // partway along one of the four lines that matter gets an answer
+    // right then. The picture only follows at the next edge of the window.
     private void UpdateVerticalBorder()
     {
         var top = TwentyFiveRows ? 51 : 55;
@@ -1034,13 +1304,14 @@ public sealed class VicII
             return 0xFF;
         }
 
-        return register switch
+        return _cpuHalfData = register switch
         {
             // The raster position is nine bits. The ninth lives in bit 7 of
             // control register 1.
             ControlRegister1 => (byte)((_registers[register] & 0x7F) | ((_line & 0x100) >> 1)),
             Raster => (byte)_line,
-            LightPenX or LightPenY => 0x00,
+            LightPenX => _lightPenX,
+            LightPenY => _lightPenY,
             ControlRegister2 => (byte)(_registers[register] | 0xC0),
             MemoryPointers => (byte)(_registers[register] | 0x01),
             InterruptLatch => (byte)(_interruptLatch | 0x70 | (IrqLine ? 0x80 : 0x00)),
@@ -1070,6 +1341,7 @@ public sealed class VicII
     public void Write(ushort address, byte value)
     {
         var register = address & (RegisterCount - 1);
+        _cpuHalfData = value;
 
         switch (register)
         {
@@ -1084,6 +1356,11 @@ public sealed class VicII
             // line the raster interrupt should fire on.
             case ControlRegister1:
                 _registers[register] = value;
+                if (_line == FirstBadLine && DisplayEnabled)
+                {
+                    _badLinesEnabled = true;
+                }
+
                 SetRasterCompare((_rasterCompare & 0x0FF) | ((value & 0x80) << 1));
                 break;
 
@@ -1091,7 +1368,7 @@ public sealed class VicII
             // to its next line of data.
             case SpriteExpandY:
                 _registers[register] = value;
-                _spriteExpandFlop |= (byte)~value;
+                StopStretchingSprites((byte)~value);
                 break;
 
             case Raster:
@@ -1110,6 +1387,7 @@ public sealed class VicII
 
             case >= FirstColorRegister:
                 _registers[register] = (byte)(value & 0x0F);
+                _colorsChanged = true;
                 break;
 
             default:
@@ -1118,13 +1396,44 @@ public sealed class VicII
         }
     }
 
+    // A sprite that stops being stretched vertically goes straight back to
+    // stepping through its data on every line. If that lands in cycle 15,
+    // the very moment the chip is working out where the next line of the
+    // sprite starts, the sum goes wrong: the bits of the old position and
+    // the position just past this line's data get mixed, some by AND and
+    // some by OR. This is the "sprite crunch."
+    private void StopStretchingSprites(byte sprites)
+    {
+        var held = (byte)(sprites & ~_spriteExpandFlop);
+        _spriteExpandFlop |= sprites;
+
+        if (_cycle + 1 != 15)
+        {
+            return;
+        }
+
+        for (var sprite = 0; sprite < SpriteCount; sprite++)
+        {
+            if ((held & (1 << sprite)) != 0)
+            {
+                var b = _spriteMcBase[sprite];
+                var mc = _spriteMc[sprite];
+                _spriteMcBase[sprite] = (0x2A & b & mc) | (0x15 & (b | mc));
+            }
+        }
+
+        _spriteCrunched |= held;
+    }
+
     // Changing the compare value to the line the beam is already on fires
-    // the interrupt right then, rather than waiting a whole frame.
+    // the interrupt right then, rather than waiting a whole frame. It
+    // counts as a match starting, the same as the beam reaching the line.
     private void SetRasterCompare(int compare)
     {
-        if (compare != _rasterCompare && compare == _line)
+        if (compare != _rasterCompare && compare == _line && !_rasterMatched)
         {
             _interruptLatch |= RasterInterrupt;
+            _rasterMatched = true;
         }
 
         _rasterCompare = compare;

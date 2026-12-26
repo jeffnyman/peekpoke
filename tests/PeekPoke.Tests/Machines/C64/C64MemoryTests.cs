@@ -265,6 +265,46 @@ public sealed class C64MemoryTests
         Assert.Equal(TestRoms.KernalFill, memory.Read(0xE000));
     }
 
+    [Fact]
+    public void VideoChipCanSeeTheLastByteTheCpuMoved()
+    {
+        var memory = Create();
+
+        memory.Write(0x1234, 0xA7);
+        Assert.Equal(0xA7, memory.CpuData);
+
+        memory.Ram[0x2000] = 0x3C;
+        memory.Read(0x2000);
+        Assert.Equal(0x3C, memory.CpuData);
+    }
+
+    // RAM takes its whole address early in the cycle, so an address that
+    // changes later doesn't reach it.
+    [Fact]
+    public void RamAnswersForTheAddressTheCycleStartedWith()
+    {
+        var memory = Create();
+        memory.Ram[0x2345] = 0x11;
+        memory.Ram[0x2ABC] = 0x22;
+
+        Assert.Equal(0x11, memory.ReadVideoChanging(0x2345, 0x2ABC));
+    }
+
+    // The character ROM is picked by where the address ends up. It gets
+    // the low eight bits from early in the cycle and the rest from late.
+    [Fact]
+    public void CharacterRomAnswersForAMixOfTheTwoAddresses()
+    {
+        var character = new byte[C64RomSet.CharacterSize];
+        character[0x0A45] = 0x33;
+        var memory = new C64Memory(new C64RomSet(
+            TestRoms.Filled(C64RomSet.BasicSize, TestRoms.BasicFill),
+            TestRoms.Filled(C64RomSet.KernalSize, TestRoms.KernalFill),
+            character));
+
+        Assert.Equal(0x33, memory.ReadVideoChanging(0x2345, 0x1ABC));
+    }
+
     private static C64Memory Create()
     {
         var memory = new C64Memory(TestRoms.Create());

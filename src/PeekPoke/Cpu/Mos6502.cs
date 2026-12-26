@@ -236,6 +236,13 @@ public sealed partial class Mos6502
                 _serviceNext = InterruptRecognized();
             }
         }
+        else if (_step == 0 && !_resetting)
+        {
+            // A held CPU still does the read it's stuck on, over and over,
+            // which keeps that byte on the data bus. Only the wait between
+            // instructions is modeled, since that one is easy to name.
+            _bus.Read(PC);
+        }
 
         // Sample the lines for the next cycle to see.
         if (NmiLine && !_nmiLineWas)
