@@ -22,13 +22,22 @@ namespace PeekPoke.Chips;
 /// host takes them with <see cref="ReadSamples"/>.
 /// </para>
 /// <para>
-/// What's here is the digital side of the chip, from the datasheet and
-/// from published measurements of real ones. What's missing is the
-/// analog side. There's no filter yet: its registers can be written, and
-/// nothing comes of it. Selecting more than one waveform at once gives
-/// the bits they have in common, which is roughly what the real chip
-/// does and not exactly. And the averaging down to the sample rate is
-/// plain averaging, so very high notes can alias.
+/// Any of the voices can be sent through the chip's one filter on the
+/// way out. It can pass the low end, the high end, or a band in the
+/// middle, or any mix of those, and its cutoff can be swept around while
+/// a note plays, which is where a lot of the chip's character comes from.
+/// </para>
+/// <para>
+/// The digital side of the chip is from the datasheet and from published
+/// measurements of real ones. The filter is the datasheet's filter: the
+/// cutoff runs in a straight line from 30 Hz to 12 kHz. Real chips don't
+/// do that. Their filters were analog, each one came out of the factory
+/// a little different, and none of them followed a straight line. So
+/// filtered sounds here are the right kind of sound without being a match
+/// for any particular C64. Beyond that, selecting more than one waveform
+/// at once gives the bits they have in common, which is roughly what the
+/// real chip does and not exactly. And the averaging down to the sample
+/// rate is plain averaging, so very high notes can alias.
 /// </para>
 /// </remarks>
 public sealed class Sid
@@ -55,12 +64,42 @@ public sealed class Sid
     // is the frequency below which it starts to cut.
     private const double OutputCouplingHertz = 16.0;
 
+    // The datasheet's range for the filter cutoff, spread evenly over the
+    // 2,048 values the cutoff registers can hold.
+    private const double LowestCutoffHertz = 30.0;
+    private const double HighestCutoffHertz = 12_000.0;
+    private const int HighestCutoffSetting = 0x7FF;
+
+    // How sharply the filter peaks at its cutoff, as the Q of a second
+    // order filter. With the resonance register at zero it's as flat as
+    // such a filter gets. The datasheet gives no numbers for the top end.
+    // Real 6581s are known for a mild resonance, so this stays mild.
+    private const double LeastResonance = 0.707;
+    private const double ResonanceRange = 1.0;
+
+    private const byte LowPass = 0x10;
+    private const byte BandPass = 0x20;
+    private const byte HighPass = 0x40;
+
     private readonly int _clockFrequency;
     private readonly Voice[] _voices = [new(), new(), new()];
 
     private byte _volume;
     private bool _voice3Off;
     private byte _lastWritten;
+
+    private int _cutoffSetting;
+    private byte _resonance;
+    private byte _routing;
+    private byte _filterMode;
+
+    // The filter: two integrators in a loop. The first one's output is
+    // the band in the middle, the second one's is the low end, and what
+    // goes into the first is the high end.
+    private double _band;
+    private double _low;
+    private double _cutoffStep;
+    private double _damping;
 
     private int _sampleRate = 44_100;
     private float[] _samples;
@@ -69,7 +108,7 @@ public sealed class Sid
 
     // Turning cycles into samples: a running total of the output since
     // the last sample, and how far along the way to the next one.
-    private long _sum;
+    private double _sum;
     private int _summed;
     private int _phase;
     private double _lastIn;
@@ -175,6 +214,14 @@ public sealed class Sid
         _volume = 0;
         _voice3Off = false;
         _lastWritten = 0;
+
+        _cutoffSetting = 0;
+        _resonance = 0;
+        _routing = 0;
+        _filterMode = 0;
+        _band = 0;
+        _low = 0;
+        UpdateFilter();
     }
 
     /// <summary>Runs the chip for one clock cycle.</summary>
@@ -192,22 +239,31 @@ public sealed class Sid
             _voices[index].SyncTo(_voices[(index + VoiceCount - 1) % VoiceCount]);
         }
 
-        var mix = 0;
+        // Each voice goes one of two ways: through the filter, or
+        // straight to the output. Voice 3 can also be switched off, but
+        // only on the straight path. Sent through the filter, it's heard
+        // no matter what.
+        var direct = 0;
+        var filtered = 0;
         for (var index = 0; index < VoiceCount; index++)
         {
             var voice = _voices[index];
             voice.StepEnvelope();
 
-            if (index == 2 && _voice3Off)
-            {
-                continue;
-            }
-
             var ringSource = _voices[(index + VoiceCount - 1) % VoiceCount];
-            mix += (voice.Waveform(ringSource) - 0x800) * voice.Level;
+            var output = (voice.Waveform(ringSource) - 0x800) * voice.Level;
+
+            if ((_routing & (1 << index)) != 0)
+            {
+                filtered += output;
+            }
+            else if (index != 2 || !_voice3Off)
+            {
+                direct += output;
+            }
         }
 
-        AddToSample((mix + OutputOffset) * _volume);
+        AddToSample((direct + Filter(filtered) + OutputOffset) * _volume);
     }
 
     /// <summary>Reads a register.</summary>
@@ -243,17 +299,75 @@ public sealed class Sid
         {
             _voices[register / 7].Write(register % 7, value);
         }
-        else if (register == 0x18)
+        else
         {
-            _volume = (byte)(value & 0x0F);
-            _voice3Off = (value & 0x80) != 0;
-        }
+            switch (register)
+            {
+                // The cutoff is eleven bits: three here, eight in the next.
+                case 0x15:
+                    _cutoffSetting = (_cutoffSetting & 0x7F8) | (value & 0x07);
+                    UpdateFilter();
+                    break;
 
-        // $15 to $17 and the top of $18 belong to the filter, which isn't
-        // here yet.
+                case 0x16:
+                    _cutoffSetting = (_cutoffSetting & 0x007) | (value << 3);
+                    UpdateFilter();
+                    break;
+
+                // Bit 3 would send the external audio input through the
+                // filter. Nothing is plugged into it here.
+                case 0x17:
+                    _resonance = (byte)(value >> 4);
+                    _routing = (byte)(value & 0x07);
+                    UpdateFilter();
+                    break;
+
+                case 0x18:
+                    _volume = (byte)(value & 0x0F);
+                    _filterMode = (byte)(value & (LowPass | BandPass | HighPass));
+                    _voice3Off = (value & 0x80) != 0;
+                    break;
+            }
+        }
     }
 
-    private void AddToSample(int output)
+    // Runs the filter for one cycle and gives back whichever of its
+    // outputs the mode bits ask for, added together. With none chosen,
+    // whatever was sent into the filter is simply not heard.
+    private double Filter(int input)
+    {
+        var high = input - _low - (_damping * _band);
+        _band += _cutoffStep * high;
+        _low += _cutoffStep * _band;
+
+        var output = 0.0;
+        if ((_filterMode & LowPass) != 0)
+        {
+            output += _low;
+        }
+
+        if ((_filterMode & BandPass) != 0)
+        {
+            output += _band;
+        }
+
+        if ((_filterMode & HighPass) != 0)
+        {
+            output += high;
+        }
+
+        return output;
+    }
+
+    private void UpdateFilter()
+    {
+        var cutoff = LowestCutoffHertz
+            + ((HighestCutoffHertz - LowestCutoffHertz) * _cutoffSetting / HighestCutoffSetting);
+        _cutoffStep = 2 * Math.Sin(Math.PI * cutoff / _clockFrequency);
+        _damping = 1.0 / (LeastResonance + (ResonanceRange * _resonance / 15.0));
+    }
+
+    private void AddToSample(double output)
     {
         _sum += output;
         _summed++;
@@ -268,7 +382,7 @@ public sealed class Sid
 
         // Three voices and the offset, all at full volume, is as loud as
         // it gets.
-        var level = (double)_sum / _summed / (15.0 * 4 * VoicePeak);
+        var level = _sum / _summed / (15.0 * 4 * VoicePeak);
         _sum = 0;
         _summed = 0;
 
