@@ -32,7 +32,7 @@ public sealed class SidTests
     [InlineData(0xFFFF, 1000, 0xE7)]
     public void SawtoothIsTheOscillatorsCount(int frequency, int cycles, byte expected)
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice3, frequency);
         sid.Write(Voice3 + 4, Sawtooth);
 
@@ -54,7 +54,7 @@ public sealed class SidTests
     [InlineData(513, 0x01)]
     public void TriangleClimbsAndComesBackDown(int cycles, byte expected)
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice3, 0x8000);
         sid.Write(Voice3 + 4, Triangle);
 
@@ -65,17 +65,19 @@ public sealed class SidTests
 
     // The pulse width is compared against the top 12 bits of the count.
     // Below it the output is all the way down, and from there on it's all
-    // the way up. At this frequency those 12 bits go up by 8 a cycle.
+    // the way up. At this frequency those 12 bits go up by 8 a cycle. The
+    // comparison takes a cycle to come through, so the output changes a
+    // cycle after the count gets there.
     [Theory]
-    [InlineData(0x800, 255, 0x00)]
-    [InlineData(0x800, 256, 0xFF)]
-    [InlineData(0x400, 127, 0x00)]
-    [InlineData(0x400, 128, 0xFF)]
-    [InlineData(0xC00, 383, 0x00)]
-    [InlineData(0xC00, 384, 0xFF)]
+    [InlineData(0x800, 256, 0x00)]
+    [InlineData(0x800, 257, 0xFF)]
+    [InlineData(0x400, 128, 0x00)]
+    [InlineData(0x400, 129, 0xFF)]
+    [InlineData(0xC00, 384, 0x00)]
+    [InlineData(0xC00, 385, 0xFF)]
     public void PulseIsLowUntilTheCountReachesThePulseWidth(int width, int cycles, byte expected)
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice3, 0x8000);
         sid.Write(Voice3 + 2, (byte)width);
         sid.Write(Voice3 + 3, (byte)(width >> 8));
@@ -89,7 +91,7 @@ public sealed class SidTests
     [Fact]
     public void TestBitHoldsTheOscillatorAtZero()
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice3, 0x8000);
         sid.Write(Voice3 + 4, Sawtooth);
         Run(sid, 100);
@@ -105,28 +107,29 @@ public sealed class SidTests
         Assert.Equal(0x32, sid.Read(Oscillator3));
     }
 
-    // Noise only changes when bit 19 of the count goes high. At this
-    // frequency that's once every 256 cycles, starting at the 128th.
-    [Fact]
-    public void NoiseMovesOnOnlyWhenTheOscillatorClocksIt()
+    // Noise only changes when bit 19 of the count goes high, and the
+    // change takes two cycles to come through. At this frequency bit 19
+    // goes high every 256 cycles starting at the 128th, so the output
+    // changes at the 130th, the 386th, and so on. The first change can't
+    // be seen: the new value reads the same as the old one.
+    [Theory]
+    [InlineData(129, 0xFE)]
+    [InlineData(130, 0xFE)]
+    [InlineData(385, 0xFE)]
+    [InlineData(386, 0xFC)]
+    [InlineData(1153, 0xFC)]
+    [InlineData(1154, 0xF8)]
+    [InlineData(2177, 0xF8)]
+    [InlineData(2178, 0xF0)]
+    public void NoiseMovesOnOnlyWhenTheOscillatorClocksIt(int cycles, byte expected)
     {
-        var sid = new Sid();
+        var sid = WithNoiseCleared();
         SetFrequency(sid, Voice3, 0x1000);
         sid.Write(Voice3 + 4, Noise);
 
-        Run(sid, 127);
-        var before = sid.Read(Oscillator3);
-        Run(sid, 1);
-        var first = sid.Read(Oscillator3);
-        Run(sid, 255);
-        var stillFirst = sid.Read(Oscillator3);
-        Run(sid, 1);
-        var second = sid.Read(Oscillator3);
-        Run(sid, 256);
-        var third = sid.Read(Oscillator3);
+        Run(sid, cycles);
 
-        Assert.Equal(0xFF, before);
-        Assert.Equal([0xFE, 0xFE, 0xFE, 0xFC], [first, stillFirst, second, third]);
+        Assert.Equal(expected, sid.Read(Oscillator3));
     }
 
     // Which bits feed back into the shift register, and which come out as
@@ -139,16 +142,16 @@ public sealed class SidTests
     {
         byte[] expected =
         [
-            0xC0, 0xC0, 0x81, 0x81, 0x03, 0x03, 0x03, 0x06, 0x06, 0x04, 0x04, 0x0C,
-            0x08, 0x18, 0x18, 0x18, 0x30, 0x30, 0x20, 0x20, 0x61, 0x41, 0xC3, 0xC3,
-            0xC3, 0x87, 0x87, 0x07, 0x07, 0x0F, 0x0E, 0x1E, 0x1C, 0x1C, 0x3C, 0x38,
-            0x38, 0x38, 0x79, 0x71, 0xF3, 0xE3, 0xE3, 0xE6, 0xC6, 0xC4, 0xC4, 0xCC,
+            0xC0, 0x81, 0x81, 0x03, 0x03, 0x03, 0x06, 0x06, 0x04, 0x04, 0x0C, 0x08,
+            0x18, 0x18, 0x18, 0x30, 0x30, 0x20, 0x20, 0x61, 0x41, 0xC3, 0xC3, 0xC3,
+            0x87, 0x87, 0x07, 0x07, 0x0F, 0x0E, 0x1E, 0x1C, 0x1C, 0x3C, 0x38, 0x38,
+            0x38, 0x79, 0x71, 0xF3, 0xE3, 0xE3, 0xE6, 0xC6, 0xC4, 0xC4, 0xCC, 0x89,
         ];
 
-        var sid = new Sid();
+        var sid = WithNoiseCleared();
         SetFrequency(sid, Voice3, 0x1000);
         sid.Write(Voice3 + 4, Noise);
-        Run(sid, 128 + (15 * 256));
+        Run(sid, 130 + (15 * 256));
 
         var heard = new byte[expected.Length];
         for (var step = 0; step < heard.Length; step++)
@@ -158,6 +161,64 @@ public sealed class SidTests
         }
 
         Assert.Equal(expected, heard);
+    }
+
+    // The test bit stops the noise generator where it is. Letting go of
+    // the bit moves it along one step, and what goes in at the bottom is
+    // the opposite of its bit 17. These are the first forty values that
+    // gives, starting from all ones.
+    [Fact]
+    public void LettingGoOfTheTestBitStepsTheNoiseGenerator()
+    {
+        byte[] expected =
+        [
+            0xFE, 0xFE, 0xFC, 0xFC, 0xFC, 0xF8, 0xF8, 0xF8, 0xF8, 0xF0,
+            0xF0, 0xE0, 0xE0, 0xE0, 0xC0, 0xC0, 0xC0, 0xC0, 0x81, 0x81,
+            0x03, 0x03, 0x03, 0x07, 0x07, 0x07, 0x07, 0x0F, 0x0F, 0x1F,
+            0x1F, 0x1F, 0x3F, 0x3F, 0x3F, 0x3F, 0x7E, 0x7E, 0xFC, 0xFC,
+        ];
+
+        var sid = WithNoiseCleared();
+        sid.Write(Voice3 + 4, Noise);
+        var heard = new byte[expected.Length];
+        heard[0] = sid.Read(Oscillator3);
+
+        for (var step = 1; step < heard.Length; step++)
+        {
+            sid.Write(Voice3 + 4, Noise | Test);
+            Run(sid, 10);
+            var held = sid.Read(Oscillator3);
+            Run(sid, 10);
+            Assert.Equal(held, sid.Read(Oscillator3));
+
+            sid.Write(Voice3 + 4, Noise);
+            Run(sid, 10);
+            heard[step] = sid.Read(Oscillator3);
+        }
+
+        Assert.Equal(expected, heard);
+    }
+
+    // Held long enough, the test bit fills the noise generator with ones.
+    // It isn't quick about it. Programs written against real chips show
+    // that two frames of holding isn't enough.
+    [Theory]
+    [InlineData(40_000, false)]
+    [InlineData(1_000_000, true)]
+    public void HoldingTheTestBitClearsTheNoiseGeneratorEventually(int cycles, bool cleared)
+    {
+        var sid = WithNoiseCleared();
+        SetFrequency(sid, Voice3, 0xFFFF);
+        sid.Write(Voice3 + 4, Noise);
+        Run(sid, 20_000);
+
+        sid.Write(Voice3 + 4, Noise | Test);
+        Run(sid, cycles);
+        sid.Write(Voice3 + 4, Noise);
+        SetFrequency(sid, Voice3, 0);
+        Run(sid, 10);
+
+        Assert.Equal(cleared, sid.Read(Oscillator3) == 0xFE);
     }
 
     // The shift register behind the noise is 23 bits long and wired so it
@@ -189,7 +250,7 @@ public sealed class SidTests
     [InlineData(true, 300, 0x02)]
     public void SyncRestartsAVoiceWhenItsNeighborComesAround(bool sync, int cycles, byte expected)
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice2, 0x8000);
         SetFrequency(sid, Voice3, 0x1000);
         sid.Write(Voice3 + 4, (byte)(Sawtooth | (sync ? Sync : 0)));
@@ -200,17 +261,18 @@ public sealed class SidTests
     }
 
     // Ring modulation flips voice 3's triangle over whenever voice 2 is in
-    // the second half of its trip around. Voice 3 isn't moving here, so
+    // the first half of its trip around. Voice 3 isn't moving here, so
     // its triangle would otherwise sit at the bottom.
     [Theory]
     [InlineData(false, 300, 0x00)]
-    [InlineData(true, 255, 0x00)]
-    [InlineData(true, 256, 0xFF)]
-    [InlineData(true, 511, 0xFF)]
-    [InlineData(true, 512, 0x00)]
+    [InlineData(true, 0, 0xFF)]
+    [InlineData(true, 255, 0xFF)]
+    [InlineData(true, 256, 0x00)]
+    [InlineData(true, 511, 0x00)]
+    [InlineData(true, 512, 0xFF)]
     public void RingModulationFlipsTheTriangleWithItsNeighbor(bool ring, int cycles, byte expected)
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice2, 0x8000);
         sid.Write(Voice3 + 4, (byte)(Triangle | (ring ? Ring : 0)));
 
@@ -219,15 +281,58 @@ public sealed class SidTests
         Assert.Equal(expected, sid.Read(Oscillator3));
     }
 
+    // Select the sawtooth along with the triangle and the triangle never
+    // turns around: it keeps climbing through the second half too. What
+    // comes out is the bits the two have in common.
     [Fact]
-    public void WithNoWaveformChosenTheVoicePutsOutNothing()
+    public void TriangleDoesNotTurnAroundWhenTheSawtoothIsSelectedToo()
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice3, 0x8000);
+        sid.Write(Voice3 + 4, Triangle | Sawtooth);
 
         Run(sid, 300);
 
+        Assert.Equal(0x04, sid.Read(Oscillator3));
+    }
+
+    // With no waveform selected, nothing drives the output, and it stays
+    // where it was. Then it leaks away. How long that takes depends on
+    // the chip. A test program written against real ones allows it five
+    // seconds.
+    [Fact]
+    public void WithNoWaveformChosenTheOutputHoldsAndThenFades()
+    {
+        var sid = StartedFromZero();
+        sid.Write(Voice3 + 4, Pulse);
+        Run(sid, 10);
+        Assert.Equal(0xFF, sid.Read(Oscillator3));
+
+        sid.Write(Voice3 + 4, 0);
+        Run(sid, 10);
+        Assert.Equal(0xFF, sid.Read(Oscillator3));
+
+        Run(sid, 5 * Sid.PalClockFrequency);
         Assert.Equal(0x00, sid.Read(Oscillator3));
+    }
+
+    // A chip that's just been switched on has every other bit of its
+    // oscillators set, and its noise generator one step on from all ones.
+    // Each waveform gives that away in its own way.
+    [Theory]
+    [InlineData(0, 0x00)]
+    [InlineData(Noise, 0xFE)]
+    [InlineData(Pulse, 0xFF)]
+    [InlineData(Sawtooth, 0x55)]
+    [InlineData(Triangle, 0xAA)]
+    public void FreshlySwitchedOnChipStartsFromKnownValues(byte waveform, byte expected)
+    {
+        var sid = new Sid();
+
+        sid.Write(Voice3 + 4, waveform);
+        Run(sid, 4);
+
+        Assert.Equal(expected, sid.Read(Oscillator3));
     }
 
     // The datasheet gives each of the sixteen attack rates as the time it
@@ -319,6 +424,140 @@ public sealed class SidTests
         Assert.Equal(expected, sid.Read(Envelope3));
     }
 
+    // The rest of these pin down the envelope to the cycle. The numbers
+    // come from test programs that were checked against real chips, with
+    // their set-up taken out: here the chip is new, so its rate counter
+    // comes around on cycles 9, 18, 27, and so on, and a step it sets
+    // off lands a cycle later.
+
+    // Opening the gate takes four cycles to reach the envelope. A step
+    // landing sooner than that still belongs to the release, and at zero
+    // a release does nothing.
+    [Theory]
+    [InlineData(0, 10)]
+    [InlineData(3, 10)]
+    [InlineData(5, 10)]
+    [InlineData(6, 10)]
+    [InlineData(7, 19)]
+    [InlineData(8, 19)]
+    [InlineData(9, 19)]
+    [InlineData(15, 19)]
+    [InlineData(16, 28)]
+    public void GateTakesFourCyclesToStartAnAttack(int gateAfter, int firstStepAt)
+    {
+        var sid = new Sid();
+        Run(sid, gateAfter);
+        sid.Write(Voice3 + 4, Gate);
+
+        Assert.Equal(firstStepAt - gateAfter, CyclesUntil(sid, () => sid.Read(Envelope3) == 1));
+    }
+
+    // For the one cycle in which an attack starts, the chip goes by the
+    // decay rate. If that's the very cycle the counter comes around on,
+    // and the decay rate is a slower one, the step is missed, and the
+    // counter has to go all the way around before the next: 32,767
+    // cycles.
+    [Theory]
+    [InlineData(4, 10)]
+    [InlineData(5, 9 + 32_767 + 1)]
+    [InlineData(6, 10)]
+    public void AttackGoesByTheDecayRateForItsFirstCycle(int gateAfter, int firstStepAt)
+    {
+        var sid = new Sid();
+        sid.Write(Voice3 + 5, 0x01);
+        Run(sid, gateAfter);
+        sid.Write(Voice3 + 4, Gate);
+
+        Assert.Equal(firstStepAt - gateAfter, CyclesUntil(sid, () => sid.Read(Envelope3) == 1));
+    }
+
+    // Closing the gate takes four cycles as well. A step that lands
+    // before then still climbs. One that lands right as the release takes
+    // hold was set off as a climb and comes out as a fall. Any later and
+    // the release's own slow pace applies. The step in question lands on
+    // cycle 154, and would make the level 17.
+    [Theory]
+    [InlineData(151, 17)]
+    [InlineData(150, 15)]
+    [InlineData(149, 16)]
+    [InlineData(146, 16)]
+    public void ClosingTheGateDuringAnAttackCatchesTheStepInFlight(int closeAfter, byte expected)
+    {
+        var sid = new Sid();
+        sid.Write(Voice3 + 4, Gate);
+        Run(sid, closeAfter);
+        sid.Write(Voice3 + 4, 0);
+        Run(sid, 158 - closeAfter);
+
+        Assert.Equal(expected, sid.Read(Envelope3));
+    }
+
+    // Once the level is low enough that a fall only steps every other
+    // time around, each of those steps takes one more cycle to land.
+    [Fact]
+    public void SlowedStepsTakeACycleLongerToLand()
+    {
+        var sid = new Sid();
+        sid.Write(Voice3 + 4, Gate);
+        CyclesUntil(sid, () => sid.Read(Envelope3) == 0xFF);
+
+        var toSlowdown = CyclesUntil(sid, () => sid.Read(Envelope3) == 0x5D);
+        var firstSlowStep = CyclesUntil(sid, () => sid.Read(Envelope3) == 0x5C);
+        var secondSlowStep = CyclesUntil(sid, () => sid.Read(Envelope3) == 0x5B);
+
+        Assert.Equal((0xFF - 0x5D) * 9, toSlowdown);
+        Assert.Equal(19, firstSlowStep);
+        Assert.Equal(18, secondSlowStep);
+    }
+
+    // The well-known envelope bug. Slow the rate down, let the counter run
+    // past the fast rate's mark, then speed it up again: the counter has
+    // to go all the way around, and the envelope stalls for 32,767 cycles.
+    [Fact]
+    public void RateCounterThatOvershootsGoesAllTheWayAround()
+    {
+        var sid = new Sid();
+        sid.Write(Voice3 + 6, 0x01);
+        sid.Write(Voice3 + 4, Gate);
+        Run(sid, 27);
+        sid.Write(Voice3 + 4, 0);
+        Run(sid, 6);
+        sid.Write(Voice3 + 4, Gate);
+        Assert.Equal(0x03, sid.Read(Envelope3));
+
+        var stalled = CyclesUntil(sid, () => sid.Read(Envelope3) == 0x04);
+
+        Assert.Equal(36 + 32_767 + 1 - 33, stalled);
+    }
+
+    // Start an attack when the level is already at the top and the next
+    // step carries it over the top and around to zero, where it sticks
+    // until the gate is closed and opened again.
+    [Fact]
+    public void AttackFromTheTopWrapsAroundToZeroAndSticks()
+    {
+        var sid = new Sid();
+        sid.Write(Voice3 + 5, 0x77);
+        sid.Write(Voice3 + 4, Gate);
+        CyclesUntil(sid, () => sid.Read(Envelope3) == 0xFF);
+        Run(sid, 20);
+
+        sid.Write(Voice3 + 4, 0);
+        Run(sid, 6);
+        sid.Write(Voice3 + 4, Gate);
+        Run(sid, 320);
+        Assert.Equal(0x00, sid.Read(Envelope3));
+
+        Run(sid, 100_000);
+        Assert.Equal(0x00, sid.Read(Envelope3));
+
+        sid.Write(Voice3 + 4, 0);
+        Run(sid, 10);
+        sid.Write(Voice3 + 4, Gate);
+        Run(sid, 1000);
+        Assert.NotEqual(0x00, sid.Read(Envelope3));
+    }
+
     [Fact]
     public void EnvelopeStaysSilentUntilTheGateOpens()
     {
@@ -374,6 +613,41 @@ public sealed class SidTests
         Assert.Equal(0x4F, sid.Read(0xD418));
     }
 
+    // What they really give back is whatever last crossed the chip's data
+    // lines, and reading one of the registers that can be read counts.
+    [Theory]
+    [InlineData(0xD400)]
+    [InlineData(0xD410)]
+    [InlineData(0xD418)]
+    [InlineData(0xD41D)]
+    [InlineData(0xD41F)]
+    public void ReadingARealRegisterLeavesItsValueBehind(int address)
+    {
+        var sid = new Sid { PotX = 0x5A };
+        sid.Write(0xD410, 0xA5);
+
+        Assert.Equal(0x5A, sid.Read(0xD419));
+        Assert.Equal(0x5A, sid.Read((ushort)address));
+    }
+
+    [Fact]
+    public void EveryRealRegisterLeavesItsValueBehind()
+    {
+        var sid = new Sid { PotY = 0x33 };
+        sid.Write(Voice3 + 4, Sawtooth);
+        sid.Write(0xD410, 0xA5);
+
+        Assert.Equal(0x33, sid.Read(0xD41A));
+        Assert.Equal(0x33, sid.Read(0xD400));
+
+        Assert.Equal(0x55, sid.Read(Oscillator3));
+        Assert.Equal(0x55, sid.Read(0xD400));
+
+        sid.Write(0xD410, 0xA5);
+        Assert.Equal(0x00, sid.Read(Envelope3));
+        Assert.Equal(0x00, sid.Read(0xD400));
+    }
+
     [Fact]
     public void PaddlesReadAsTheHostSetsThem()
     {
@@ -392,7 +666,7 @@ public sealed class SidTests
     [Fact]
     public void RegistersRepeatEveryThirtyTwoAddresses()
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         SetFrequency(sid, Voice3 + 0x20, 0x8000);
         sid.Write(Voice3 + 0x3E0 + 4, Sawtooth);
 
@@ -413,8 +687,25 @@ public sealed class SidTests
         sid.Reset();
         Run(sid, 100);
 
-        Assert.Equal(0x00, sid.Read(Oscillator3));
         Assert.Equal(0x00, sid.Read(Envelope3));
+        Assert.Equal(0x00, sid.Read(0xD400));
+    }
+
+    // Reset clears the registers, the frequency among them, so the
+    // oscillators stop. It doesn't put them back to the start.
+    [Fact]
+    public void ResetLeavesTheOscillatorsWhereTheyWere()
+    {
+        var sid = StartedFromZero();
+        SetFrequency(sid, Voice3, 0x8000);
+        sid.Write(Voice3 + 4, Sawtooth);
+        Run(sid, 100);
+
+        sid.Reset();
+        Run(sid, 100);
+        sid.Write(Voice3 + 4, Sawtooth);
+
+        Assert.Equal(0x32, sid.Read(Oscillator3));
     }
 
     [Theory]
@@ -451,7 +742,7 @@ public sealed class SidTests
     [InlineData(Pulse)]
     public void VoicePlaysAtThePitchItsFrequencyRegistersAskFor(byte waveform)
     {
-        var sid = new Sid();
+        var sid = StartedFromZero();
         var samples = PlayOneSecond(sid, voice: 0xD400, waveform, volume: 15);
 
         var climbs = 0;
@@ -582,6 +873,32 @@ public sealed class SidTests
     {
         sid.Write((ushort)voice, (byte)frequency);
         sid.Write((ushort)(voice + 1), (byte)(frequency >> 8));
+    }
+
+    // A chip whose oscillators have been put back to zero with the test
+    // bit, since a new one starts them somewhere else.
+    private static Sid StartedFromZero()
+    {
+        var sid = new Sid();
+        foreach (var voice in new[] { 0xD400, Voice2, Voice3 })
+        {
+            sid.Write((ushort)(voice + 4), Test);
+            sid.Tick();
+            sid.Write((ushort)(voice + 4), 0);
+        }
+
+        return sid;
+    }
+
+    // A chip whose third voice has had its test bit held for long enough
+    // to fill the noise generator with ones, and then let go.
+    private static Sid WithNoiseCleared()
+    {
+        var sid = new Sid();
+        sid.Write(Voice3 + 4, Test);
+        Run(sid, 1_000_000);
+        sid.Write(Voice3 + 4, 0);
+        return sid;
     }
 
     private static void Run(Sid sid, int cycles)

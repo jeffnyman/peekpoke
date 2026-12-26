@@ -66,17 +66,17 @@ Get-PinnedFiles `
     -Marker 'tests/testsuite-2.15/bin/cia1ta' `
     -Description 'Lorenz test suite'
 
-# Video chip test programs from the VICE project's test collection. These are
-# programs that run on a C64, not emulator code. The collection doesn't state
-# a license, so it stays out of this repo and only the directories the tests
-# use are fetched. It lives in VICE's Subversion repository, and this is a
-# git mirror of it.
+# Video and sound chip test programs from the VICE project's test collection.
+# These are programs that run on a C64, not emulator code. The collection
+# doesn't state a license, so it stays out of this repo and only the
+# directories the tests use are fetched. It lives in VICE's Subversion
+# repository, and this is a git mirror of it.
 $viceDirectories = 'colorram', 'phi1timing', 'split-tests/bascan', 'split-tests/spritescan', 'spritecollclear',
     'spritecollisions', 'spritegap', 'spriterestart', 'spritesteal', 'spritevssprite', 'spritex', 'spritey', 'vspbug'
 Get-PinnedFiles `
     -Name 'vice-testprogs' `
     -Repo 'https://github.com/libsidplayfp/VICE-testprogs' `
     -Commit 'e7aa2aab2e5ac4208fcd53acd4bb237902149e4f' `
-    -Patterns ($viceDirectories | ForEach-Object { "/VICII/$_/" }) `
-    -Marker 'VICII/spritey/spritey.prg' `
-    -Description 'VICE video chip test programs'
+    -Patterns (@($viceDirectories | ForEach-Object { "/VICII/$_/" }) + '/SID/') `
+    -Marker 'SID/ringmod/ringmodtest.prg' `
+    -Description 'VICE video and sound chip test programs'

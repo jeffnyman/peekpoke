@@ -36,8 +36,10 @@ namespace PeekPoke.Chips;
 /// filtered sounds here are the right kind of sound without being a match
 /// for any particular C64. Beyond that, selecting more than one waveform
 /// at once gives the bits they have in common, which is roughly what the
-/// real chip does and not exactly. And the averaging down to the sample
-/// rate is plain averaging, so very high notes can alias.
+/// real chip does and not exactly. On a real chip the combination also
+/// leaks back into the noise generator and the oscillator, and none of
+/// that happens here. And the averaging down to the sample rate is plain
+/// averaging, so very high notes can alias.
 /// </para>
 /// </remarks>
 public sealed class Sid
@@ -86,7 +88,7 @@ public sealed class Sid
 
     private byte _volume;
     private bool _voice3Off;
-    private byte _lastWritten;
+    private byte _bus;
 
     private int _cutoffSetting;
     private byte _resonance;
@@ -202,7 +204,8 @@ public sealed class Sid
 
     /// <summary>
     /// Pulls the chip's reset line: every register goes to zero and every
-    /// voice falls silent. Samples already made are kept.
+    /// voice falls silent. The oscillators aren't touched: they stay
+    /// wherever they had counted to. Samples already made are kept.
     /// </summary>
     public void Reset()
     {
@@ -213,7 +216,7 @@ public sealed class Sid
 
         _volume = 0;
         _voice3Off = false;
-        _lastWritten = 0;
+        _bus = 0;
 
         _cutoffSetting = 0;
         _resonance = 0;
@@ -251,6 +254,7 @@ public sealed class Sid
             voice.StepEnvelope();
 
             var ringSource = _voices[(index + VoiceCount - 1) % VoiceCount];
+            voice.HoldOutput(ringSource);
             var output = (voice.Waveform(ringSource) - 0x800) * voice.Level;
 
             if ((_routing & (1 << index)) != 0)
@@ -274,16 +278,33 @@ public sealed class Sid
     /// <returns>
     /// The register's value. Only four can really be read: the two
     /// paddles, voice 3's oscillator, and voice 3's envelope. The rest
-    /// give back the last thing written to the chip.
+    /// give back whatever last went across the chip's data lines, in
+    /// either direction: the last value written, or the last value read
+    /// from one of those four.
     /// </returns>
-    public byte Read(ushort address) => (address & (RegisterCount - 1)) switch
+    public byte Read(ushort address)
     {
-        0x19 => PotX,
-        0x1A => PotY,
-        0x1B => (byte)(_voices[2].Waveform(_voices[1]) >> 4),
-        0x1C => _voices[2].Level,
-        _ => _lastWritten,
-    };
+        switch (address & (RegisterCount - 1))
+        {
+            case 0x19:
+                _bus = PotX;
+                break;
+
+            case 0x1A:
+                _bus = PotY;
+                break;
+
+            case 0x1B:
+                _bus = (byte)(_voices[2].Waveform(_voices[1]) >> 4);
+                break;
+
+            case 0x1C:
+                _bus = _voices[2].Level;
+                break;
+        }
+
+        return _bus;
+    }
 
     /// <summary>Writes a register.</summary>
     /// <param name="address">
@@ -293,7 +314,7 @@ public sealed class Sid
     public void Write(ushort address, byte value)
     {
         var register = address & (RegisterCount - 1);
-        _lastWritten = value;
+        _bus = value;
 
         if (register < VoiceCount * 7)
         {
@@ -417,9 +438,25 @@ public sealed class Sid
         private const byte Pulse = 0x40;
         private const byte Noise = 0x80;
 
+        private const int GateDelay = 4;
+        private const int RateCounterStates = 0x7FFF;
+
         private const uint Halfway = 0x800000;
         private const uint NoiseClockBit = 0x080000;
-        private const uint NoiseStart = 0x7FFFFF;
+        private const uint NoiseAllOnes = 0x7FFFFF;
+
+        // Holding the test bit doesn't clear the noise generator at once.
+        // Its bits drift up to ones over a while. How long varies from
+        // chip to chip: test programs written against real 6581s show
+        // that two frames isn't enough and that half a minute is plenty.
+        // This is about a second.
+        private const int CyclesToClearNoise = 1_000_000;
+
+        // With no waveform selected, the output isn't driven by anything
+        // and holds on to the last value it had, which then leaks away.
+        // How long that takes varies from chip to chip. This is a couple
+        // of seconds.
+        private const int CyclesToForgetOutput = 2_000_000;
 
         // How many cycles go by between steps of the envelope at each of
         // the sixteen speeds. An attack is 255 steps, and these make the
@@ -436,15 +473,26 @@ public sealed class Sid
         private byte _sustain;
         private byte _release;
 
-        private uint _accumulator;
+        // A chip that has just been switched on has its oscillators at
+        // this value, every other bit set, and its noise generator one
+        // step on from all ones.
+        private uint _accumulator = 0x555555;
         private bool _passedHalfway;
-        private uint _noise = NoiseStart;
+        private bool _pulseHigh;
+        private uint _noise = NoiseAllOnes - 1;
+        private int _testHeldFor;
+        private int _noiseShiftDue;
+        private int _heldOutput;
+        private int _heldOutputAge = CyclesToForgetOutput;
 
         private Phase _phase = Phase.Release;
         private int _rateCounter;
         private int _slowdownCounter;
         private int _slowdown = 1;
         private bool _restingAtZero = true;
+        private int _gateLine;
+        private bool _attackStarting;
+        private int _stepDue;
 
         private enum Phase
         {
@@ -462,14 +510,17 @@ public sealed class Sid
             _pulseWidth = 0;
             _control = 0;
             _attack = _decay = _sustain = _release = 0;
-            _accumulator = 0;
             _passedHalfway = false;
-            _noise = NoiseStart;
+            _testHeldFor = 0;
+            _noiseShiftDue = 0;
             _phase = Phase.Release;
             _rateCounter = 0;
             _slowdownCounter = 0;
             _slowdown = 1;
             _restingAtZero = true;
+            _gateLine = 0;
+            _attackStarting = false;
+            _stepDue = 0;
             Level = 0;
         }
 
@@ -512,14 +563,26 @@ public sealed class Sid
         public void StepOscillator()
         {
             // The test bit holds the oscillator at zero for as long as
-            // it's set, and puts the noise generator back to its start.
+            // it's set, and stops the noise generator. Held long enough,
+            // it fills the noise generator with ones.
             if ((_control & Test) != 0)
             {
                 _accumulator = 0;
-                _noise = NoiseStart;
                 _passedHalfway = false;
+                _pulseHigh = true;
+                _noiseShiftDue = 0;
+
+                if (_testHeldFor < CyclesToClearNoise && ++_testHeldFor == CyclesToClearNoise)
+                {
+                    _noise = NoiseAllOnes;
+                }
+
                 return;
             }
+
+            // The pulse comparison takes a cycle to come through, so the
+            // pulse output goes by where the oscillator was a cycle ago.
+            _pulseHigh = (_accumulator >> 12) >= _pulseWidth;
 
             var before = _accumulator;
             _accumulator = (_accumulator + _frequency) & 0xFFFFFF;
@@ -528,10 +591,16 @@ public sealed class Sid
             // The noise generator is a 23-bit shift register that moves
             // along one place each time bit 19 of the oscillator goes
             // high, taking in bits 22 and 17 exclusive-ored together.
-            if ((before & NoiseClockBit) == 0 && (_accumulator & NoiseClockBit) != 0)
+            // The move takes two cycles to come through.
+            if (_noiseShiftDue > 0 && --_noiseShiftDue == 0)
             {
                 var incoming = ((_noise >> 22) ^ (_noise >> 17)) & 1;
-                _noise = ((_noise << 1) | incoming) & 0x7FFFFF;
+                _noise = ((_noise << 1) | incoming) & NoiseAllOnes;
+            }
+
+            if ((before & NoiseClockBit) == 0 && (_accumulator & NoiseClockBit) != 0)
+            {
+                _noiseShiftDue = 2;
             }
         }
 
@@ -543,12 +612,27 @@ public sealed class Sid
             }
         }
 
+        // Remembers what the output was, for when no waveform is
+        // selected and the output is left to hold its last value.
+        public void HoldOutput(Voice ringSource)
+        {
+            if ((_control & 0xF0) != 0)
+            {
+                _heldOutput = Waveform(ringSource);
+                _heldOutputAge = 0;
+            }
+            else if (_heldOutputAge < CyclesToForgetOutput)
+            {
+                _heldOutputAge++;
+            }
+        }
+
         // The oscillator's count as the selected waveform, twelve bits.
         public int Waveform(Voice ringSource)
         {
             if ((_control & 0xF0) == 0)
             {
-                return 0;
+                return _heldOutputAge < CyclesToForgetOutput ? _heldOutput : 0;
             }
 
             var output = 0xFFF;
@@ -556,12 +640,18 @@ public sealed class Sid
             if ((_control & Triangle) != 0)
             {
                 // The top bit says whether the wave is on its way up or
-                // down. Ring modulation swaps in the top bit of this
-                // voice exclusive-ored with its neighbor's.
+                // down. Ring modulation flips that whenever the
+                // neighbor's top bit is clear. And with the sawtooth
+                // selected as well, the wave never turns around at all.
                 var falling = (_accumulator & Halfway) != 0;
                 if ((_control & Ring) != 0)
                 {
-                    falling ^= (ringSource._accumulator & Halfway) != 0;
+                    falling ^= (ringSource._accumulator & Halfway) == 0;
+                }
+
+                if ((_control & Sawtooth) != 0)
+                {
+                    falling = false;
                 }
 
                 var count = falling ? ~_accumulator : _accumulator;
@@ -575,7 +665,7 @@ public sealed class Sid
 
             if ((_control & Pulse) != 0)
             {
-                var high = (_control & Test) != 0 || (_accumulator >> 12) >= _pulseWidth;
+                var high = (_control & Test) != 0 || _pulseHigh;
                 output &= high ? 0xFFF : 0x000;
             }
 
@@ -600,19 +690,36 @@ public sealed class Sid
 
         public void StepEnvelope()
         {
+            StepGate();
+
+            if (_stepDue > 0 && --_stepDue == 0)
+            {
+                TakeStep();
+            }
+
+            // For the one cycle in which an attack starts, the chip
+            // goes by the decay rate. Should the counter come up to
+            // the attack rate's mark in that very cycle, it's missed.
             var rate = _phase switch
             {
-                Phase.Attack => _attack,
+                Phase.Attack => _attackStarting ? _decay : _attack,
                 Phase.DecayAndSustain => _decay,
                 _ => _release,
             };
+            _attackStarting = false;
 
             // The counter is fifteen bits and only ever compared for an
             // exact match. Set a faster rate after it has already gone
             // past that rate's mark, and it has to go all the way around
             // before it gets there. Real chips do this, and music
-            // written for them works around it.
-            _rateCounter = (_rateCounter + 1) & 0x7FFF;
+            // written for them works around it. All the way around is
+            // 32,767 cycles and not 32,768: the counter is the kind that
+            // shifts instead of adding, and that kind skips one value.
+            if (++_rateCounter == RateCounterStates)
+            {
+                _rateCounter = 0;
+            }
+
             if (_rateCounter != RatePeriods[rate])
             {
                 return;
@@ -622,14 +729,26 @@ public sealed class Sid
 
             // An attack climbs in a straight line. Decay and release fall
             // away in a curve, done by taking steps less and less often
-            // the lower the level gets.
-            if (_phase != Phase.Attack && ++_slowdownCounter != _slowdown)
+            // the lower the level gets. Either way the step doesn't land
+            // at once: it takes a cycle to come through, and a cycle
+            // more when it had to wait its turn.
+            if (_phase == Phase.Attack)
             {
-                return;
+                _slowdownCounter = 0;
+                _stepDue = 1;
             }
+            else if (++_slowdownCounter == _slowdown)
+            {
+                _slowdownCounter = 0;
+                _stepDue = _slowdown > 1 ? 2 : 1;
+            }
+        }
 
-            _slowdownCounter = 0;
-
+        // A step moves the level whichever way the envelope is going by
+        // the time the step lands, which may not be the way it was going
+        // when the step was set off.
+        private void TakeStep()
+        {
             if (_restingAtZero)
             {
                 return;
@@ -638,10 +757,11 @@ public sealed class Sid
             switch (_phase)
             {
                 case Phase.Attack:
-                    if (Level != 0xFF)
-                    {
-                        Level++;
-                    }
+                    // An attack normally ends at the top. Start one when
+                    // the level is already there, though, and the next
+                    // step takes it over the top and around to zero,
+                    // where it stays.
+                    Level++;
 
                     if (Level == 0xFF)
                     {
@@ -696,21 +816,39 @@ public sealed class Sid
             }
         }
 
-        private void WriteControl(byte value)
+        // The gate bit takes a few cycles to get from the register to
+        // the envelope.
+        private void StepGate()
         {
-            var wasGated = (_control & Gate) != 0;
-            var gated = (value & Gate) != 0;
-            _control = value;
+            var was = (_gateLine >> (GateDelay - 1)) & 1;
+            _gateLine = ((_gateLine << 1) | (_control & Gate)) & 0xFF;
+            var now = (_gateLine >> (GateDelay - 1)) & 1;
 
-            if (gated && !wasGated)
+            if (now == 1 && was == 0)
             {
                 _phase = Phase.Attack;
+                _attackStarting = true;
                 _restingAtZero = false;
             }
-            else if (!gated && wasGated)
+            else if (now == 0 && was == 1)
             {
                 _phase = Phase.Release;
             }
+        }
+
+        private void WriteControl(byte value)
+        {
+            var wasTesting = (_control & Test) != 0;
+            _control = value;
+
+            // Letting go of the test bit moves the noise generator along
+            // one step, taking in the opposite of its bit 17.
+            if (wasTesting && (value & Test) == 0)
+            {
+                _noise = ((_noise << 1) | (~(_noise >> 17) & 1)) & NoiseAllOnes;
+                _testHeldFor = 0;
+            }
+
         }
     }
 }
