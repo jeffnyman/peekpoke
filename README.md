@@ -2,7 +2,7 @@
 
 PeekPoke is a Commodore 64 emulator written in C#, with the Commodore 128 on the list for later. The plan is to ship the core as a NuGet package, so you can drop a C64 into your own .NET project and drive it however you like.
 
-Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. There's a small desktop app in the repo that puts all of that in a window. There are two joystick ports as well, and the sound chip makes sound, filter and all, though the desktop app doesn't play it yet. There's no true disk drive.
+Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. There's a small desktop app in the repo that puts all of that in a window. There are two joystick ports as well, and the sound chip makes sound, filter and all. There's no true disk drive.
 
 ## What I'm going for
 
@@ -25,7 +25,7 @@ dotnet test
 
 ## Running it
 
-The library is the point, but a C64 you can't see isn't much fun, so there's a desktop app under `hosts/`. It's a thin thing: a window, the picture, and your keyboard. It isn't part of the NuGet package.
+The library is the point, but a C64 you can't see isn't much fun, so there's a desktop app under `hosts/`. It's a thin thing: a window, the picture, the sound, and your keyboard. It isn't part of the NuGet package.
 
 ```
 dotnet run --project hosts/PeekPoke.Desktop
@@ -73,6 +73,8 @@ The arrow keys and F1 through F8 all work. A C64 only has half of those and gets
 The numeric keypad is the joystick: 8, 4, 6, and 2 for the directions, the corners for diagonals, and 0, 5, or the right Ctrl key to fire. If your keyboard has no keypad, the Joystick menu can hand the job to the arrow keys instead. The same menu says which port the joystick is plugged into. It starts in port 2, which is the one most games want.
 
 One thing that will look like a bug and isn't: on a C64 the joystick ports share their wires with the keyboard. Hold the stick over while you type, or plug it into port 1 and wiggle it at the BASIC prompt, and you get garbage characters. The real machine does exactly that.
+
+Sound comes out of whatever your computer plays sound through, and the Sound menu can mute it. It goes through [SDL](https://www.libsdl.org/), which comes along with the app, so there's nothing to install.
 
 ## Testing
 

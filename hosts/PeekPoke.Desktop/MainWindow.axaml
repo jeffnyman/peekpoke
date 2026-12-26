@@ -16,6 +16,9 @@
       <MenuItem Header="_Machine">
         <MenuItem Header="_Reset" Click="OnResetClicked" />
       </MenuItem>
+      <MenuItem Header="_Sound">
+        <MenuItem x:Name="Mute" Header="_Mute" ToggleType="CheckBox" Click="OnMuteChanged" />
+      </MenuItem>
       <MenuItem Header="_Keyboard">
         <MenuItem x:Name="KeyboardByCharacter" Header="Keys type what's _printed on them" ToggleType="Radio" IsChecked="True" Click="OnKeyboardChanged" />
         <MenuItem x:Name="KeyboardByPosition" Header="Keys are _where a C64 has them" ToggleType="Radio" Click="OnKeyboardChanged" />

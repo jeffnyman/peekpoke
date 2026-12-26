@@ -17,7 +17,8 @@ using PeekPoke.Media;
 namespace PeekPoke.Desktop;
 
 /// <summary>
-/// The window: the machine's picture, and the keyboard that goes with it.
+/// The window: the machine's picture, its sound, and the keyboard that
+/// goes with them.
 /// </summary>
 /// <remarks>
 /// The machine in the library has no clock of its own. It runs when it's
@@ -28,7 +29,7 @@ namespace PeekPoke.Desktop;
 [SuppressMessage(
     "Design",
     "CA1001:Types that own disposable fields should be disposable",
-    Justification = "A window gets closed, not disposed. The bitmap is let go of when it closes.")]
+    Justification = "A window gets closed, not disposed. The bitmap and the sound are let go of when it closes.")]
 public partial class MainWindow : Window
 {
     // A PAL C64 runs at 985,248 cycles a second and takes 19,656 of them
@@ -48,6 +49,8 @@ public partial class MainWindow : Window
 
     private readonly int[] _pixels = new int[VicII.FrameWidth * VicII.FrameHeight];
     private readonly HeldKeys _keys = new();
+    private readonly SdlAudioOutput? _speakers;
+    private readonly Sound? _sound;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private TimeSpan _owed;
     private TimeSpan _lastTime;
@@ -73,6 +76,14 @@ public partial class MainWindow : Window
         _c64 = new Commodore64(roms);
         Picture.Source = _bitmap;
         Status.Text = "Nothing in the drive. Open a .prg or .d64, or drop one on the window.";
+
+        _speakers = SdlAudioOutput.TryOpen(_c64.Sid.SampleRate, out var noSound);
+        _sound = new Sound(_speakers);
+        if (noSound is not null)
+        {
+            Mute.IsEnabled = false;
+            Status.Text = $"No sound: {noSound}";
+        }
 
         Deactivated += OnDeactivated;
         DragDrop.SetAllowDrop(this, true);
@@ -102,6 +113,7 @@ public partial class MainWindow : Window
         _closed = true;
         Picture.Source = null;
         _bitmap.Dispose();
+        _speakers?.Dispose();
         base.OnClosed(e);
     }
 
@@ -168,6 +180,15 @@ public partial class MainWindow : Window
         UpdateInputs();
     }
 
+    private void OnMuteChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_sound is not null)
+        {
+            _sound.Muted = !_sound.Muted;
+            Mute.IsChecked = _sound.Muted;
+        }
+    }
+
     private void UpdateInputs()
     {
         if (_c64 is not null)
@@ -196,6 +217,7 @@ public partial class MainWindow : Window
         while (_owed >= FrameTime)
         {
             _c64!.RunFrame();
+            _sound!.Carry(_c64.Sid);
             _owed -= FrameTime;
             drawn = true;
         }
