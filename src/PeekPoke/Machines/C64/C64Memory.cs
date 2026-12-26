@@ -110,6 +110,27 @@ public sealed class C64Memory : IBus, IVicMemory
         return _ram[(bank << 14) | address];
     }
 
+    /// <inheritdoc />
+    public byte CpuData => _lastOnBus;
+
+    /// <inheritdoc />
+    /// <remarks>
+    /// Whether the character ROM answers is decided by where the address
+    /// ended up. The ROM then sees the late address in all but its low
+    /// eight bits, which were latched early.
+    /// </remarks>
+    public byte ReadVideoChanging(ushort early, ushort late)
+    {
+        late &= 0x3FFF;
+        var bank = _cia2 is null ? 0 : ~_cia2.PortA & 0x03;
+        if (late is >= 0x1000 and <= 0x1FFF && (bank & 0x01) == 0)
+        {
+            return _character[(late & 0x0F00) | (early & 0x00FF)];
+        }
+
+        return _ram[(bank << 14) | (early & 0x3FFF)];
+    }
+
     /// <summary>
     /// Called with the address and value each time the CPU writes to the
     /// I/O area at $D000-$DFFF while it's switched in, just before the

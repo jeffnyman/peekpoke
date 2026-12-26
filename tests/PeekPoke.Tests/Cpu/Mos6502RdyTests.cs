@@ -20,7 +20,21 @@ public sealed class Mos6502RdyTests
 
         Assert.Equal(Program, cpu.PC);
         Assert.Equal(0x00, cpu.A);
-        Assert.Empty(bus.Accesses);
+    }
+
+    // A held CPU isn't idle. It keeps doing the read it's stuck on, which
+    // is what leaves that byte sitting on the data bus for the video chip
+    // to pick up.
+    [Fact]
+    public void CpuHeldBetweenInstructionsKeepsReadingTheNextOpcode()
+    {
+        var (cpu, bus) = Start(0xA9, 0x42); // LDA #$42
+
+        cpu.RdyLine = false;
+        Run(cpu, 10);
+
+        Assert.Equal(10, bus.Accesses.Count);
+        Assert.All(bus.Accesses, access => Assert.Equal(new BusAccess(Program, 0xA9, IsWrite: false), access));
     }
 
     [Fact]
@@ -71,7 +85,8 @@ public sealed class Mos6502RdyTests
         Assert.Equal(0x77, bus.Memory[0x1234]);
 
         // And then it stops, at the fetch of the next instruction.
-        Assert.Equal(4, bus.Accesses.Count);
+        Assert.Single(bus.Accesses, access => access.IsWrite);
+        Assert.All(bus.Accesses.Skip(4), access => Assert.Equal(new BusAccess(Program + 3, 0xEA, IsWrite: false), access));
         Assert.Equal(Program + 3, cpu.PC);
     }
 
@@ -87,7 +102,8 @@ public sealed class Mos6502RdyTests
         Run(cpu, 10);
 
         Assert.Equal(0x11, bus.Memory[0x1234]);
-        Assert.Equal(6, bus.Accesses.Count);
+        Assert.Equal(2, bus.Accesses.Count(access => access.IsWrite));
+        Assert.Equal(Program + 3, cpu.PC);
     }
 
     // The longest run of writes there is: an interrupt pushing the return

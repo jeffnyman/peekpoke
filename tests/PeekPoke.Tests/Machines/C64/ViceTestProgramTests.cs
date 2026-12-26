@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 
+using PeekPoke.Chips;
 using PeekPoke.Machines.C64;
 using PeekPoke.Media;
 
@@ -15,14 +16,23 @@ namespace PeekPoke.Tests.Machines.C64;
 /// These are test programs, not emulator code, and they're used here the
 /// way any C64 program would be: loaded and run. The collection doesn't
 /// state a license, so none of it is in this repo. The fetch script pulls
-/// the handful of directories used here into the test data directory. The
-/// programs start from BASIC, so they need the original ROMs too, which
-/// means none of this runs in CI.
+/// the two chips' directories into the test data directory. The programs
+/// start from BASIC, so they need the original ROMs too, which means none
+/// of this runs in CI.
 /// </para>
 /// <para>
 /// The collection has a convention for reporting a result without anyone
 /// having to look at the screen: the program writes to $D7FF, an address
 /// nothing in a stock machine listens to. Zero means it passed.
+/// </para>
+/// <para>
+/// Plenty of the video programs can't judge themselves, because what
+/// they test is what ends up on the screen. Those write to $D7FF only to
+/// say they're done, and the collection keeps a picture of what the screen
+/// should look like at that moment. Most of the pictures were made by
+/// people comparing against real machines. They're PNG files, 384 by 272
+/// pixels, which happens to be the same crop of the raster this chip
+/// draws, so the comparison is pixel for pixel with no fiddling.
 /// </para>
 /// </remarks>
 public sealed class ViceTestProgramTests
@@ -35,6 +45,7 @@ public sealed class ViceTestProgramTests
     private static readonly string[] Programs =
     [
         "VICII/colorram/test.prg",
+        "VICII/lp-trigger/test2.prg",
         "VICII/phi1timing/phi1timing.prg",
         "VICII/vspbug/vsp_bug.prg",
         "VICII/spritecollisions/sprite-gfx-collision-cycle.prg",
@@ -67,6 +78,159 @@ public sealed class ViceTestProgramTests
         "VICII/split-tests/spritescan/spritescan.prg",
         "VICII/spritegap/spritegap2.prg",
         "VICII/spritegap/spritegap3.prg",
+    ];
+
+    // The programs that are checked by picture. The collection has 139 of
+    // these for the PAL chip modeled here (the 6569). The eight that
+    // aren't in this list don't match yet:
+    //
+    //   split-tests/modesplit      108 pixels, all in the one character
+    //                              cell fetched right after a switch from
+    //                              extended color text to multicolor
+    //                              bitmap.
+    //   spritefetchbug/test-136-2a A sprite caught mid-draw by its own
+    //                              fetch. The program's notes say real
+    //                              chips disagree with each other here.
+    //   vicii_timing (3 programs)  6 pixels of a full-screen picture, in
+    //                              the right border.
+    //   videomode-v, -w and -x     A handful of pixels each. The notes
+    //                              say the pictures were put together by
+    //                              hand and may be a pixel off, and the
+    //                              one for -w shows colors its program
+    //                              never sets.
+    private static readonly string[] PicturePrograms =
+    [
+        "VICII/D011Test/disable-bad.prg",
+        "VICII/banking/banking.prg",
+        "VICII/border/border-250.prg",
+        "VICII/border/border-251.prg",
+        "VICII/border/border-252.prg",
+        "VICII/border/border-bm-idle.prg",
+        "VICII/border/border-bm-ysh.prg",
+        "VICII/border/border-bm-ysh2.prg",
+        "VICII/border/border-mcbm.prg",
+        "VICII/border/hvborder1.prg",
+        "VICII/border/hvborder2.prg",
+        "VICII/border/vborder-32-08.prg",
+        "VICII/border/vborder-32-09.prg",
+        "VICII/border/vborder-33-08.prg",
+        "VICII/border/vborder-33-09.prg",
+        "VICII/border/vborder2-21.prg",
+        "VICII/border/vborder2-22.prg",
+        "VICII/border/vborder2-35.prg",
+        "VICII/border/vborder2-36.prg",
+        "VICII/border/vborder2-63.prg",
+        "VICII/border/vborder2-64.prg",
+        "VICII/colorfetchbug/bitmap.prg",
+        "VICII/colorfetchbug/main.prg",
+        "VICII/colorfetchbug/main2.prg",
+        "VICII/colorfetchbug/main3.prg",
+        "VICII/colorfetchbug/main4.prg",
+        "VICII/colorsplit/colorsplit.prg",
+        "VICII/dentest/den01-48-0.prg",
+        "VICII/dentest/den01-48-1.prg",
+        "VICII/dentest/den01-48-2.prg",
+        "VICII/dentest/den01-49-0.prg",
+        "VICII/dentest/den01-49-1.prg",
+        "VICII/dentest/den01-49-2.prg",
+        "VICII/dentest/den10-48-0.prg",
+        "VICII/dentest/den10-48-1.prg",
+        "VICII/dentest/den10-48-2.prg",
+        "VICII/dentest/den10-51-0.prg",
+        "VICII/dentest/den10-51-1.prg",
+        "VICII/dentest/den10-51-2.prg",
+        "VICII/dentest/den10-51-3.prg",
+        "VICII/dentest/denrsel-0.prg",
+        "VICII/dentest/denrsel-1.prg",
+        "VICII/dentest/denrsel-2.prg",
+        "VICII/dentest/denrsel-63.prg",
+        "VICII/dentest/denrsel-s0.prg",
+        "VICII/dentest/denrsel-s1.prg",
+        "VICII/dentest/denrsel-s2.prg",
+        "VICII/dentest/denrsel55.prg",
+        "VICII/dmadelay/test1-2a-03.prg",
+        "VICII/dmadelay/test1-2a-04.prg",
+        "VICII/dmadelay/test1-2a-10.prg",
+        "VICII/dmadelay/test1-2a-11.prg",
+        "VICII/dmadelay/test1-2a-16.prg",
+        "VICII/dmadelay/test1-2a-17.prg",
+        "VICII/dmadelay/test1-2a-18.prg",
+        "VICII/dmadelay/test2-28-05.prg",
+        "VICII/dmadelay/test2-28-06.prg",
+        "VICII/dmadelay/test2-28-11.prg",
+        "VICII/dmadelay/test2-28-12.prg",
+        "VICII/dmadelay/test2-28-16.prg",
+        "VICII/dmadelay/test2-28-17.prg",
+        "VICII/dmadelay/test2-28-18.prg",
+        "VICII/dmadelay/test3-28-07.prg",
+        "VICII/dmadelay/test3-28-08.prg",
+        "VICII/dmadelay/test3-28-13.prg",
+        "VICII/dmadelay/test3-28-14.prg",
+        "VICII/dmadelay/test3-28-18.prg",
+        "VICII/dmadelay/test3-28-19.prg",
+        "VICII/dmadelay/test3-28-1a.prg",
+        "VICII/fldscroll/fldscroll-20-60.prg",
+        "VICII/fldscroll/fldscroll-21-60.prg",
+        "VICII/fldscroll/fldscroll-22-60.prg",
+        "VICII/fldscroll/fldscroll-29-60.prg",
+        "VICII/fldscroll/fldscroll-2A-60.prg",
+        "VICII/fldscroll/fldscroll-2B-60.prg",
+        "VICII/flibug/blackmail-ee.prg",
+        "VICII/flibug/blackmail-fixed.prg",
+        "VICII/frodotests/text26.prg",
+        "VICII/gfxfetch/gfxfetch.prg",
+        "VICII/greydot/greydot.prg",
+        "VICII/lp-trigger/test1.prg",
+        "VICII/rasterirq/rasterirq_hold.prg",
+        "VICII/sb_sprite_fetch/sbsprf24-163.prg",
+        "VICII/sb_sprite_fetch/sbsprf24-164.prg",
+        "VICII/screenpos/screenpos.prg",
+        "VICII/sequencer-bug/bug.prg",
+        "VICII/split-tests/fetchsplit/fetchsplit.prg",
+        "VICII/spritebug/spritebug-104.prg",
+        "VICII/spritebug/spritebug-105.prg",
+        "VICII/spritebug/spritebug-106.prg",
+        "VICII/spritecrunch/spritecrunch-3b-00.prg",
+        "VICII/spritecrunch/spritecrunch-3c-00.prg",
+        "VICII/spritecrunch/spritecrunch-3d-00.prg",
+        "VICII/spritecrunch/spritecrunch2-07.prg",
+        "VICII/spritecrunch/spritecrunch2-08.prg",
+        "VICII/spritecrunch/spritecrunch2-09.prg",
+        "VICII/spritecrunch/spritecrunch2-25.prg",
+        "VICII/spritecrunch/spritecrunch2-26.prg",
+        "VICII/spritecrunch/spritecrunch2-27.prg",
+        "VICII/spritecrunch/spritecrunch2-28.prg",
+        "VICII/spritecrunch/spritecrunch2-29.prg",
+        "VICII/spritedma/d017-54.prg",
+        "VICII/spritedma/d017-57.prg",
+        "VICII/spriteenable/spriteenable1.prg",
+        "VICII/spriteenable/spriteenable2.prg",
+        "VICII/spriteenable/spriteenable3.prg",
+        "VICII/spriteenable/spriteenable4.prg",
+        "VICII/spriteenable/spriteenable5.prg",
+        "VICII/spritepriorities/test1.prg",
+        "VICII/spritesplit/ss-exp-unexp-hires.prg",
+        "VICII/spritesplit/ss-exp-unexp-mc.prg",
+        "VICII/spritesplit/ss-hires-color.prg",
+        "VICII/spritesplit/ss-hires-mc-exp.prg",
+        "VICII/spritesplit/ss-hires-mc.prg",
+        "VICII/spritesplit/ss-mc-color0.prg",
+        "VICII/spritesplit/ss-mc-color1.prg",
+        "VICII/spritesplit/ss-mc-color2.prg",
+        "VICII/spritesplit/ss-mc-hires-exp.prg",
+        "VICII/spritesplit/ss-mc-hires.prg",
+        "VICII/spritesplit/ss-pri-exp.prg",
+        "VICII/spritesplit/ss-pri-mc-exp.prg",
+        "VICII/spritesplit/ss-pri-mc.prg",
+        "VICII/spritesplit/ss-pri.prg",
+        "VICII/spritesplit/ss-unexp-exp-hires.prg",
+        "VICII/spritesplit/ss-unexp-exp-mc.prg",
+        "VICII/spritesplit/ss-xpos.prg",
+        "VICII/videomode/rmwtest.prg",
+        "VICII/videomode/videomode-y.prg",
+        "VICII/videomode/videomode-z.prg",
+        "VICII/videomode/videomode1.prg",
+        "VICII/videomode/videomode2.prg",
     ];
 
     // The sound chip's programs. Where a program comes in a version for
@@ -136,6 +300,28 @@ public sealed class ViceTestProgramTests
     public void VideoChipProgramsPass() => RunAll(Programs, budget: 40_000_000);
 
     [Fact]
+    public void VideoChipProgramsDrawTheRightPicture()
+    {
+        var roms = LocalRoms.RequireC64();
+        var programs = PicturePrograms.ToDictionary(name => name, name => (Program: LoadProgram(name), Picture: LoadPicture(name)));
+        var complaints = new ConcurrentDictionary<string, string>();
+
+        Parallel.ForEach(programs, program =>
+        {
+            if (ComparePicture(roms, program.Value.Program, program.Value.Picture) is { } complaint)
+            {
+                complaints[program.Key] = complaint;
+            }
+        });
+
+        Assert.True(
+            complaints.IsEmpty,
+            $"{complaints.Count} of {PicturePrograms.Length} pictures didn't match."
+            + Environment.NewLine
+            + string.Join(Environment.NewLine, complaints.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}: {pair.Value}")));
+    }
+
+    [Fact]
     public void SlowVideoChipProgramsPass()
     {
         if (Environment.GetEnvironmentVariable("PEEKPOKE_SLOW_TESTS") != "1")
@@ -172,9 +358,97 @@ public sealed class ViceTestProgramTests
     private static PrgFile LoadProgram(string name) =>
         PrgFile.Parse(File.ReadAllBytes(TestData.Require(["vice-testprogs", .. name.Split('/')])));
 
+    // A program's picture sits next to it, in a directory of its own, and
+    // is named after it. What comes back is the picture as the chip would
+    // have drawn it: one color number per pixel.
+    private static byte[] LoadPicture(string name)
+    {
+        var parts = name.Split('/');
+        var path = TestData.Require(["vice-testprogs", .. parts[..^1], "references", parts[^1] + ".png"]);
+        var (width, height, pixels) = Png.Read(File.ReadAllBytes(path));
+
+        Assert.True(
+            width == VicII.FrameWidth && height == VicII.FrameHeight,
+            $"The picture for {name} is {width} by {height}.");
+
+        // The pictures use the same sixteen colors the palette has, to the
+        // bit, so each pixel can be looked up rather than matched by eye.
+        var picture = new byte[pixels.Length];
+        for (var index = 0; index < pixels.Length; index++)
+        {
+            var color = VicIIPalette.Colors.IndexOf(pixels[index]);
+            Assert.True(color >= 0, $"The picture for {name} has a color that isn't in the palette: {pixels[index]:X6}.");
+            picture[index] = (byte)color;
+        }
+
+        return picture;
+    }
+
+    // Returns nothing if the screen matched the picture once the program
+    // said it was done, or a description of how it didn't.
+    private static string? ComparePicture(C64RomSet roms, PrgFile program, byte[] picture)
+    {
+        var (c64, result) = Start(roms, program, budget: 100_000_000, step: 1);
+        if (c64 is null)
+        {
+            return "The machine never got to its prompt.";
+        }
+
+        if (result is null)
+        {
+            return "It never said it was done.";
+        }
+
+        // The program stops partway down a frame. Finishing that frame
+        // gives the picture.
+        c64.RunFrame();
+
+        var frame = c64.Vic.Frame;
+        var differing = 0;
+        var first = -1;
+        for (var index = 0; index < picture.Length; index++)
+        {
+            if (frame[index] != picture[index])
+            {
+                differing++;
+                if (first < 0)
+                {
+                    first = index;
+                }
+            }
+        }
+
+        return differing == 0
+            ? null
+            : $"{differing} pixels differ, the first at column {first % VicII.FrameWidth}, row {first / VicII.FrameWidth}.";
+    }
+
     // Returns nothing if the program reported success, or what it reported
     // and what was on the screen if it didn't.
     private static string? Run(C64RomSet roms, PrgFile program, long budget)
+    {
+        var (c64, result) = Start(roms, program, budget, step: 20_000);
+        if (c64 is null)
+        {
+            return "The machine never got to its prompt.";
+        }
+
+        if (result == 0)
+        {
+            return null;
+        }
+
+        var verdict = result is null ? "It never reported a result." : $"It reported {result:X2} (hex).";
+        return string.Join(
+            Environment.NewLine,
+            Screen.AllRows(c64.Memory).Where(row => row.Length > 0).Select(row => "    " + row).Prepend("    " + verdict));
+    }
+
+    // Boots a machine, loads the program, runs it, and keeps going until
+    // it writes to the result register or the budget runs out, looking
+    // every so many cycles. Comes back with the machine and what was
+    // written, or with no machine if it never booted.
+    private static (Commodore64? Machine, int? Result) Start(C64RomSet roms, PrgFile program, long budget, int step)
     {
         var c64 = new Commodore64(roms) { FileSource = new SingleFileSource(program) };
 
@@ -191,7 +465,7 @@ public sealed class ViceTestProgramTests
         {
             if (c64.Cycles > 5_000_000)
             {
-                return "The machine never got to its prompt.";
+                return (null, null);
             }
 
             c64.Run(10_000);
@@ -204,17 +478,9 @@ public sealed class ViceTestProgramTests
         var deadline = c64.Cycles + budget;
         while (result is null && c64.Cycles < deadline)
         {
-            c64.Run(20_000);
+            c64.Run(step);
         }
 
-        if (result == 0)
-        {
-            return null;
-        }
-
-        var verdict = result is null ? "It never reported a result." : $"It reported {result:X2} (hex).";
-        return string.Join(
-            Environment.NewLine,
-            Screen.AllRows(c64.Memory).Where(row => row.Length > 0).Select(row => "    " + row).Prepend("    " + verdict));
+        return (c64, result);
     }
 }

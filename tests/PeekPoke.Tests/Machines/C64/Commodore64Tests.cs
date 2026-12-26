@@ -346,6 +346,42 @@ public sealed class Commodore64Tests
         Assert.Equal(0xEF, c64.Memory.Read(0xDC00));
     }
 
+    // The fire button of port 1 is also wired to the video chip's light
+    // pen input, which is where a light pen or a light gun plugs in.
+    [Fact]
+    public void FireButtonInPortOneTriggersTheLightPen()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Run(1000);
+        c64.Memory.Write(0xD019, 0x0F);
+        var line = c64.Vic.RasterLine;
+
+        c64.Joystick1.Press(JoystickSwitches.Fire);
+        c64.Tick();
+
+        Assert.Equal(0x08, c64.Memory.Read(0xD019) & 0x08);
+        Assert.Equal(line, c64.Memory.Read(0xD014));
+    }
+
+    // A program can pull the same wire low itself, through the CIA, which
+    // is a cheap way to find out where the beam is.
+    [Fact]
+    public void DrivingThePortOneFireWireLowTriggersTheLightPenToo()
+    {
+        var c64 = new Commodore64(RomsWithKernalProgram(0x4C, 0x00, 0xE0));
+        c64.Run(1000);
+        c64.Memory.Write(0xD019, 0x0F);
+        c64.Memory.Write(0xDC03, 0xFF);
+        c64.Memory.Write(0xDC01, 0xFF);
+        c64.Tick();
+        Assert.Equal(0x00, c64.Memory.Read(0xD019) & 0x08);
+
+        c64.Memory.Write(0xDC01, 0xEF);
+        c64.Tick();
+
+        Assert.Equal(0x08, c64.Memory.Read(0xD019) & 0x08);
+    }
+
     // Port 1's fire button is on the same port B wire as the space bar.
     // To a program scanning the keyboard, the two look exactly alike.
     [Fact]
