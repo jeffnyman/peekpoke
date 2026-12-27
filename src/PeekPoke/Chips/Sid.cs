@@ -34,12 +34,21 @@ namespace PeekPoke.Chips;
 /// do that. Their filters were analog, each one came out of the factory
 /// a little different, and none of them followed a straight line. So
 /// filtered sounds here are the right kind of sound without being a match
-/// for any particular C64. Beyond that, selecting more than one waveform
-/// at once gives the bits they have in common, which is roughly what the
-/// real chip does and not exactly. On a real chip the combination also
-/// leaks back into the noise generator and the oscillator, and none of
-/// that happens here. And the averaging down to the sample rate is plain
-/// averaging, so very high notes can alias.
+/// for any particular C64. And the averaging down to the sample rate is
+/// plain averaging, so very high notes can alias.
+/// </para>
+/// <para>
+/// Selecting more than one waveform at once is something the datasheet
+/// warns against and programs do anyway. The chip ties the waveforms'
+/// outputs together, and what comes out is settled by an analog tug of
+/// war that differs a little from one chip to the next. Here it's a
+/// small model of that tug of war, with its handful of numbers fitted to
+/// samples of one real chip, and it comes out the same as those samples
+/// nearly everywhere. The combination also reaches back into the chip:
+/// it can clear bits in the noise generator, which is how a voice ends
+/// up unable to make noise until the test bit revives it, and it can
+/// knock the top bit off the oscillator's count. Both happen here, the
+/// way test programs show real chips doing it.
 /// </para>
 /// </remarks>
 public sealed class Sid
@@ -256,6 +265,7 @@ public sealed class Sid
             var ringSource = _voices[(index + VoiceCount - 1) % VoiceCount];
             voice.HoldOutput(ringSource);
             var output = (voice.Waveform(ringSource) - 0x800) * voice.Level;
+            voice.WriteBack(ringSource);
 
             if ((_routing & (1 << index)) != 0)
             {
@@ -318,7 +328,8 @@ public sealed class Sid
 
         if (register < VoiceCount * 7)
         {
-            _voices[register / 7].Write(register % 7, value);
+            var voice = register / 7;
+            _voices[voice].Write(register % 7, value, _voices[(voice + VoiceCount - 1) % VoiceCount]);
         }
         else
         {
@@ -462,6 +473,52 @@ public sealed class Sid
         // the sixteen speeds. An attack is 255 steps, and these make the
         // times in the datasheet: 2 milliseconds for the fastest, 8
         // seconds for the slowest.
+        // Where in the noise generator each of its eight output bits
+        // comes from, lowest first.
+        private static readonly int[] NoiseTaps = [0, 2, 5, 9, 11, 14, 18, 20];
+
+        // What comes out when more than one of triangle, sawtooth, and
+        // pulse are selected together. The chip ties their outputs
+        // together line by line, and the result is an analog tug of war
+        // that mostly ends in silence. See TieTogether for the model.
+        // The lowest four lines can't be read back from the chip, so
+        // nothing is known about them, and they borrow the fifth's
+        // number. The same goes for the top line where the sawtooth is
+        // involved, which borrows from the one below.
+        private static readonly int[] TriangleSawtooth = TieTogether(
+            0.05,
+            [0.9976, 0.9976, 0.9976, 0.9976, 0.9976, 0.9976, 0.9976, 0.9976, 0.9976, 0.9977, 0.9977, 0.9977]);
+
+        private static readonly int[] TrianglePulse = TieTogether(
+            0.89,
+            [0.7374, 0.7374, 0.7374, 0.7374, 0.7374, 0.7407, 0.7443, 0.7374, 0.7295, 0.7099, 0.7033, 0.6681]);
+
+        private static readonly int[] SawtoothPulse = TieTogether(
+            0.94,
+            [0.7294, 0.7294, 0.7294, 0.7294, 0.7294, 0.7253, 0.7231, 0.7107, 0.7134, 0.6992, 0.6974, 0.6974]);
+
+        private static readonly int[] AllThree = TieTogether(
+            0.76,
+            [0.9008, 0.9008, 0.9008, 0.9008, 0.9008, 0.8469, 0.8469, 0.8413, 0.8581, 0.8165, 0.7958, 0.7958]);
+
+        // Noise and pulse together are a special case. The pulse ties
+        // all twelve lines to each other, and the noise generator only
+        // drives the top eight, leaving the bottom four low. That's
+        // already nearly enough to drag everything down: with every
+        // noise bit set, the lowest two still read as zero, and with
+        // even one bit clear the whole output collapses.
+        private static readonly int[] NoisePulse = TieTogether(
+            0.96,
+            [0.68, 0.68, 0.68, 0.68, 0.68, 0.68, 0.68, 0.68, 0.68, 0.68, 0.68, 0.68]);
+
+        // The same tug of war, but asking a different question: not
+        // whether a line reads as low, but whether it's low enough to
+        // drag the noise generator's bit down with it. A line can sag
+        // far enough to read as low and still not manage that.
+        private static readonly int[] NoisePulseHeld = TieTogether(
+            0.96,
+            [0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65, 0.65]);
+
         private static readonly int[] RatePeriods =
             [9, 32, 63, 95, 149, 220, 267, 313, 392, 977, 1954, 3126, 3907, 11720, 19532, 31251];
 
@@ -524,7 +581,7 @@ public sealed class Sid
             Level = 0;
         }
 
-        public void Write(int register, byte value)
+        public void Write(int register, byte value, Voice ringSource)
         {
             switch (register)
             {
@@ -545,7 +602,7 @@ public sealed class Sid
                     break;
 
                 case 4:
-                    WriteControl(value);
+                    WriteControl(value, ringSource);
                     break;
 
                 case 5:
@@ -594,6 +651,14 @@ public sealed class Sid
             // The move takes two cycles to come through.
             if (_noiseShiftDue > 0 && --_noiseShiftDue == 0)
             {
+                // With noise and pulse tied together, lines that have
+                // sagged don't change the generator while it sits
+                // still, but they do get picked up as it steps.
+                if ((_control & 0xF0) == (Noise | Pulse) && _pulseHigh)
+                {
+                    WriteBackToNoise(NoisePulseHeld[NoiseOutput() << 4]);
+                }
+
                 var incoming = ((_noise >> 22) ^ (_noise >> 17)) & 1;
                 _noise = ((_noise << 1) | incoming) & NoiseAllOnes;
             }
@@ -635,57 +700,156 @@ public sealed class Sid
                 return _heldOutputAge < CyclesToForgetOutput ? _heldOutput : 0;
             }
 
-            var output = 0xFFF;
+            var output = Lines(_control, ringSource);
 
-            if ((_control & Triangle) != 0)
+            if ((_control & Noise) != 0)
             {
-                // The top bit says whether the wave is on its way up or
-                // down. Ring modulation flips that whenever the
-                // neighbor's top bit is clear. And with the sawtooth
-                // selected as well, the wave never turns around at all.
-                var falling = (_accumulator & Halfway) != 0;
-                if ((_control & Ring) != 0)
-                {
-                    falling ^= (ringSource._accumulator & Halfway) == 0;
-                }
+                output &= NoiseOutput() << 4;
 
-                if ((_control & Sawtooth) != 0)
+                if ((_control & Pulse) != 0)
                 {
-                    falling = false;
+                    output = NoisePulse[output];
                 }
-
-                var count = falling ? ~_accumulator : _accumulator;
-                output &= (int)((count >> 11) & 0xFFF);
             }
 
-            if ((_control & Sawtooth) != 0)
+            return output;
+        }
+
+        // What the selected waveforms put on the twelve output lines,
+        // leaving the noise generator out of it.
+        private int Lines(byte control, Voice ringSource)
+        {
+            // The top bit says whether the triangle is on its way up or
+            // down. Ring modulation flips that whenever the neighbor's
+            // top bit is clear. And with the sawtooth selected as well,
+            // the wave never turns around at all.
+            var falling = (_accumulator & Halfway) != 0;
+            if ((control & Ring) != 0)
             {
-                output &= (int)(_accumulator >> 12);
+                falling ^= (ringSource._accumulator & Halfway) == 0;
             }
 
-            if ((_control & Pulse) != 0)
+            if ((control & Sawtooth) != 0)
             {
-                var high = (_control & Test) != 0 || _pulseHigh;
-                output &= high ? 0xFFF : 0x000;
+                falling = false;
+            }
+
+            // The triangle only has eleven bits to it. Its lowest line
+            // is always low.
+            var triangle = (int)(((falling ? ~_accumulator : _accumulator) >> 11) & 0xFFE);
+            var sawtooth = (int)(_accumulator >> 12);
+            var pulseHigh = (control & Test) != 0 || _pulseHigh;
+
+            return (control & (Triangle | Sawtooth | Pulse)) switch
+            {
+                Triangle => triangle,
+                Sawtooth => sawtooth,
+                Pulse => pulseHigh ? 0xFFF : 0x000,
+                Triangle | Sawtooth => TriangleSawtooth[triangle & sawtooth],
+                Triangle | Pulse => pulseHigh ? TrianglePulse[triangle] : 0x000,
+                Sawtooth | Pulse => pulseHigh ? SawtoothPulse[sawtooth] : 0x000,
+                Triangle | Sawtooth | Pulse => pulseHigh ? AllThree[triangle & sawtooth] : 0x000,
+                _ => 0xFFF,
+            };
+        }
+
+        // Eight of the shift register's bits, scattered along its length,
+        // make the top eight bits of the noise output.
+        private int NoiseOutput()
+        {
+            var output = 0;
+            for (var bit = 0; bit < NoiseTaps.Length; bit++)
+            {
+                output |= (int)((_noise >> NoiseTaps[bit]) & 1) << bit;
+            }
+
+            return output;
+        }
+
+        // Selecting noise together with another waveform ties the two
+        // together on the output lines, and a line that the other
+        // waveform holds low drags the noise generator's bit down with
+        // it. The bit stays cleared afterwards. Do this for long and the
+        // generator ends up all zeros and silent, until the test bit
+        // fills it again.
+        private void WriteBackToNoise(int lines)
+        {
+            for (var bit = 0; bit < NoiseTaps.Length; bit++)
+            {
+                if ((lines & (0x010 << bit)) == 0)
+                {
+                    _noise &= ~(1u << NoiseTaps[bit]);
+                }
+            }
+        }
+
+        // The other thing the output lines can reach back into is the
+        // oscillator itself. The top line goes straight to the top bit
+        // of the count by way of the sawtooth's switch, so if a
+        // combination of waveforms holds that line low while the
+        // sawtooth is selected, the count loses its top bit.
+        public void WriteBack(Voice ringSource)
+        {
+            if ((_control & Test) != 0)
+            {
+                return;
+            }
+
+            var combined = (_control & 0xF0) is not (0 or Triangle or Sawtooth or Pulse or Noise);
+            if (!combined)
+            {
+                return;
             }
 
             if ((_control & Noise) != 0)
             {
-                // Eight of the shift register's bits, scattered along
-                // its length, make the top eight bits of the output.
-                var bits =
-                    (((_noise >> 20) & 1) << 7)
-                    | (((_noise >> 18) & 1) << 6)
-                    | (((_noise >> 14) & 1) << 5)
-                    | (((_noise >> 11) & 1) << 4)
-                    | (((_noise >> 9) & 1) << 3)
-                    | (((_noise >> 5) & 1) << 2)
-                    | (((_noise >> 2) & 1) << 1)
-                    | (_noise & 1);
-                output &= (int)(bits << 4);
+                WriteBackToNoise(Lines(_control, ringSource));
             }
 
-            return output;
+            if ((_control & Sawtooth) != 0 && (Waveform(ringSource) & 0x800) == 0)
+            {
+                _accumulator &= ~Halfway;
+            }
+        }
+
+        // Works out what comes of tying a set of waveforms together.
+        // Given the lines as they'd be if the waveforms simply agreed or
+        // didn't, each line that would be high stays high only if enough
+        // of the others are high as well, with nearer lines counting for
+        // more. How quickly that falls off with distance, and how much is
+        // enough for each line, were fitted to samples of a real chip.
+        private static int[] TieTogether(double falloff, ReadOnlySpan<double> enough)
+        {
+            var table = new int[0x1000];
+            for (var lines = 0; lines < table.Length; lines++)
+            {
+                for (var line = 0; line < 12; line++)
+                {
+                    if ((lines & (1 << line)) == 0)
+                    {
+                        continue;
+                    }
+
+                    var high = 0.0;
+                    var all = 0.0;
+                    for (var other = 0; other < 12; other++)
+                    {
+                        var weight = Math.Pow(falloff, Math.Abs(line - other));
+                        all += weight;
+                        if ((lines & (1 << other)) != 0)
+                        {
+                            high += weight;
+                        }
+                    }
+
+                    if (high / all >= enough[line])
+                    {
+                        table[lines] |= 1 << line;
+                    }
+                }
+            }
+
+            return table;
         }
 
         public void StepEnvelope()
@@ -836,19 +1000,42 @@ public sealed class Sid
             }
         }
 
-        private void WriteControl(byte value)
+        private void WriteControl(byte value, Voice ringSource)
         {
-            var wasTesting = (_control & Test) != 0;
+            var was = _control;
+            var wasTesting = (was & Test) != 0;
             _control = value;
 
             // Letting go of the test bit moves the noise generator along
             // one step, taking in the opposite of its bit 17.
             if (wasTesting && (value & Test) == 0)
             {
+                // If noise was tied to a triangle or sawtooth before
+                // this and still is, the lines that waveform holds low
+                // get into the step.
+                var shared = (byte)(was & value);
+                if ((shared & Noise) != 0 && (shared & (Triangle | Sawtooth)) != 0)
+                {
+                    WriteBackToNoise(Lines((byte)(shared | Test), ringSource));
+                }
+                else if ((was & 0xF0) == (Noise | Pulse) && (value & Pulse) == 0)
+                {
+                    // Noise and pulse alone, with the pulse going away:
+                    // whatever lines had sagged far enough get into
+                    // the step.
+                    WriteBackToNoise(NoisePulseHeld[NoiseOutput() << 4]);
+                }
+                else if ((shared & Noise) != 0 && (shared & Pulse) != 0 && (was & (Triangle | Sawtooth)) != 0)
+                {
+                    // Dropping the triangle or sawtooth but keeping
+                    // the pulse lets the lines start back up, and the
+                    // lowest three don't make it in time.
+                    WriteBackToNoise(0xF8F);
+                }
+
                 _noise = ((_noise << 1) | (~(_noise >> 17) & 1)) & NoiseAllOnes;
                 _testHeldFor = 0;
             }
-
         }
     }
 }

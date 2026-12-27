@@ -281,21 +281,6 @@ public sealed class SidTests
         Assert.Equal(expected, sid.Read(Oscillator3));
     }
 
-    // Select the sawtooth along with the triangle and the triangle never
-    // turns around: it keeps climbing through the second half too. What
-    // comes out is the bits the two have in common.
-    [Fact]
-    public void TriangleDoesNotTurnAroundWhenTheSawtoothIsSelectedToo()
-    {
-        var sid = StartedFromZero();
-        SetFrequency(sid, Voice3, 0x8000);
-        sid.Write(Voice3 + 4, Triangle | Sawtooth);
-
-        Run(sid, 300);
-
-        Assert.Equal(0x04, sid.Read(Oscillator3));
-    }
-
     // With no waveform selected, nothing drives the output, and it stays
     // where it was. Then it leaks away. How long that takes depends on
     // the chip. A test program written against real ones allows it five
