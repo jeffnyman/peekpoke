@@ -236,9 +236,18 @@ public sealed class ViceTestProgramTests
     // The sound chip's programs. Where a program comes in a version for
     // each of the two kinds of SID, these are the ones for the older kind,
     // the 6581, since that's the one this is.
+    //
+    // The long run of "check" programs is one suite. Each selects noise
+    // along with other waveforms in a different order and checks what
+    // that leaves in the noise generator, against what real chips gave.
+    // The collection has an older version of the same suite in another
+    // directory, which its own test list has retired, and that one isn't
+    // run here. Its results agree with these, all but one that its
+    // source marks as unstable from chip to chip.
     private static readonly string[] SoundPrograms =
     [
         "SID/busvalue/busvalue.prg",
+        "SID/detect/detect-1-old.prg",
         "SID/detect/detect-2-old.prg",
         "SID/detectmirrors/main.prg",
         "SID/env_test/env_test_adra_1.prg",
@@ -263,16 +272,83 @@ public sealed class ViceTestProgramTests
         "SID/waveforms/waveforms-10-6581.prg",
         "SID/waveforms/waveforms-20-6581.prg",
         "SID/waveforms/waveforms-40-6581.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_C_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_D_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_8_to_F_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_C_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_D_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_9_to_F_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_C_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_D_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_A_to_F_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_B_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_B_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_B_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_B_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_B_to_D_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_B_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_B_to_F_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_C_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_D_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_C_to_F_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_C_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_D_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_D_to_F_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_E_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_E_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_E_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_E_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_E_to_C_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_E_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_E_to_F_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_8_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_9_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_A_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_B_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_C_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_D_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_E_old.prg",
+        "SID/wb_testsuite/noise_writeback_check_F_to_F_old.prg",
         "SID/writedelay/writedelay.prg",
     ];
 
+
     // These take their time. Several wait for the noise generator to
-    // settle, which on a real chip can take seconds, and the last one
-    // does that over and over.
+    // settle, which on a real chip can take seconds, some of them over
+    // and over, and three wait for a slow oscillator to count halfway
+    // around.
     private static readonly string[] SlowSoundPrograms =
     [
         "SID/noisewriteback/noise_writeback_test1-old.prg",
         "SID/noisewriteback/noise_writeback_test2-old.prg",
+        "SID/osc_topbit/osc_topbit_test_noise_old.prg",
+        "SID/osc_topbit/osc_topbit_test_pulse_old.prg",
+        "SID/osc_topbit/osc_topbit_test_triangle_old.prg",
         "SID/resid-test/envdelay.prg",
         "SID/resid-test/envrate.prg",
         "SID/resid-test/envtime.prg",
@@ -280,7 +356,9 @@ public sealed class ViceTestProgramTests
         "SID/resid-test/oscsample0-6581.prg",
         "SID/resid-test/oscsample1-6581.prg",
         "SID/waveforms/waveforms-80-6581.prg",
+        "SID/wf12nsr/wf12nsr.prg",
     ];
+
 
     [Fact]
     public void SoundChipProgramsPass() => RunAll(SoundPrograms, budget: 10_000_000);
