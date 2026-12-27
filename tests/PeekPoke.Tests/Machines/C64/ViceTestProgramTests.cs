@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using PeekPoke.Chips;
 using PeekPoke.Machines.C64;
 using PeekPoke.Media;
+using PeekPoke.Peripherals;
 
 namespace PeekPoke.Tests.Machines.C64;
 
@@ -233,6 +234,19 @@ public sealed class ViceTestProgramTests
         "VICII/videomode/videomode2.prg",
     ];
 
+    // The collection's cartridge images that check themselves, and what
+    // each should report. Two of them map out what the CPU can see with
+    // an 8K and a 16K cartridge plugged in, for every setting of the
+    // processor port. The other two are the collection's own check that
+    // whatever runs it can tell a pass from a failure.
+    private static readonly (string Name, byte Result)[] Cartridges =
+    [
+        ("C64/carts/8kgame.crt", 0x00),
+        ("C64/carts/16kgame.crt", 0x00),
+        ("testbench/selftest/c64-pass.crt", 0x00),
+        ("testbench/selftest/c64-fail.crt", 0xFF),
+    ];
+
     // The sound chip's programs. Where a program comes in a version for
     // each of the two kinds of SID, these are the ones for the older kind,
     // the 6581, since that's the one this is.
@@ -376,6 +390,46 @@ public sealed class ViceTestProgramTests
 
     [Fact]
     public void VideoChipProgramsPass() => RunAll(Programs, budget: 40_000_000);
+
+    // Cartridge images start themselves, so there's nothing to load or
+    // type: plug one in, reset, and wait for its verdict.
+    [Fact]
+    public void CartridgeProgramsReportWhatTheyShould()
+    {
+        var roms = LocalRoms.RequireC64();
+        var complaints = new List<string>();
+
+        foreach (var (name, expected) in Cartridges)
+        {
+            var image = CrtFile.Parse(File.ReadAllBytes(TestData.Require(["vice-testprogs", .. name.Split('/')])));
+            var c64 = new Commodore64(roms) { Cartridge = Cartridge.FromCrt(image) };
+
+            int? result = null;
+            c64.Memory.IoWritten = (address, value) =>
+            {
+                if (address == ResultRegister)
+                {
+                    result ??= value;
+                }
+            };
+
+            c64.Reset();
+            while (result is null && c64.Cycles < 10_000_000)
+            {
+                c64.Run(20_000);
+            }
+
+            if (result != expected)
+            {
+                var verdict = result is null ? "It never reported a result." : $"It reported {result:X2} (hex), not {expected:X2}.";
+                complaints.Add(string.Join(
+                    Environment.NewLine,
+                    Screen.AllRows(c64.Memory).Where(row => row.Length > 0).Select(row => "    " + row).Prepend($"{name}: {verdict}")));
+            }
+        }
+
+        Assert.True(complaints.Count == 0, string.Join(Environment.NewLine, complaints));
+    }
 
     [Fact]
     public void VideoChipProgramsDrawTheRightPicture()

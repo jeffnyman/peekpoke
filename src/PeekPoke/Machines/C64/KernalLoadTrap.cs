@@ -61,7 +61,7 @@ internal sealed class KernalLoadTrap
     // own code, and that's none of this trap's business.
     public void Check()
     {
-        if (_cpu.PC != Load || Source is null || !_cpu.AtInstructionBoundary || !_memory.Port.HiRam)
+        if (_cpu.PC != Load || Source is null || !_cpu.AtInstructionBoundary || !_memory.KernalVisible)
         {
             return;
         }

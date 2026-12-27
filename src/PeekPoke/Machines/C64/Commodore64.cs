@@ -1,6 +1,7 @@
 using PeekPoke.Chips;
 using PeekPoke.Cpu;
 using PeekPoke.Media;
+using PeekPoke.Peripherals;
 
 namespace PeekPoke.Machines.C64;
 
@@ -121,6 +122,24 @@ public sealed class Commodore64
     {
         get => _loadTrap.Source;
         set => _loadTrap.Source = value;
+    }
+
+    /// <summary>
+    /// The cartridge in the expansion port, or <see langword="null"/>
+    /// for an empty port.
+    /// </summary>
+    /// <remarks>
+    /// Plugging a cartridge in or pulling it out doesn't reset the
+    /// machine, and a cartridge only takes over when the machine starts.
+    /// So follow a change here with <see cref="Reset"/>, which is the
+    /// equivalent of doing it with the power off, the way the manual
+    /// tells you to. Get a cartridge from a <c>.crt</c> image with
+    /// <see cref="Peripherals.Cartridge.FromCrt"/>.
+    /// </remarks>
+    public Cartridge? Cartridge
+    {
+        get => Memory.Cartridge;
+        set => Memory.Cartridge = value;
     }
 
     /// <summary>How many clock cycles the machine has run since it was created.</summary>

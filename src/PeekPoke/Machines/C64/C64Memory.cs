@@ -1,5 +1,6 @@
 using PeekPoke.Chips;
 using PeekPoke.Cpu;
+using PeekPoke.Peripherals;
 
 namespace PeekPoke.Machines.C64;
 
@@ -58,6 +59,13 @@ public sealed class C64Memory : IBus, IVicMemory
         _character = roms.Character.ToArray();
     }
 
+    /// <summary>
+    /// What's plugged into the expansion port, if anything. It can swap
+    /// its own ROM in over parts of memory, for the CPU and in one case
+    /// for the video chip too.
+    /// </summary>
+    public Cartridge? Cartridge { get; set; }
+
     /// <summary>The processor port at $0000 and $0001.</summary>
     public ProcessorPort Port { get; } = new();
 
@@ -82,7 +90,11 @@ public sealed class C64Memory : IBus, IVicMemory
     /// Resets the processor port, which switches all of the ROMs back in.
     /// The contents of RAM are left alone, just as on a real machine.
     /// </summary>
-    public void Reset() => Port.Reset();
+    public void Reset()
+    {
+        Port.Reset();
+        Cartridge?.Reset();
+    }
 
     /// <summary>
     /// Reads memory the way the video chip sees it: straight from RAM, no
@@ -102,7 +114,19 @@ public sealed class C64Memory : IBus, IVicMemory
     {
         address &= 0x3FFF;
         var bank = _cia2 is null ? 0 : ~_cia2.PortA & 0x03;
-        if (address is >= 0x1000 and <= 0x1FFF && (bank & 0x01) == 0)
+
+        // An Ultimax cartridge shows the video chip the top half of its
+        // ROM in the top quarter of the window, wherever the window is,
+        // and takes the character ROM away. That machine had no
+        // character ROM, so its cartridges carry their own shapes.
+        if (Ultimax)
+        {
+            if (address >= 0x3000)
+            {
+                return Cartridge!.ReadRomHigh(address - 0x2000);
+            }
+        }
+        else if (address is >= 0x1000 and <= 0x1FFF && (bank & 0x01) == 0)
         {
             return _character[address - 0x1000];
         }
@@ -121,6 +145,11 @@ public sealed class C64Memory : IBus, IVicMemory
     /// </remarks>
     public byte ReadVideoChanging(ushort early, ushort late)
     {
+        if (Ultimax)
+        {
+            return ReadVideo(early);
+        }
+
         late &= 0x3FFF;
         var bank = _cia2 is null ? 0 : ~_cia2.PortA & 0x03;
         if (late is >= 0x1000 and <= 0x1FFF && (bank & 0x01) == 0)
@@ -177,6 +206,13 @@ public sealed class C64Memory : IBus, IVicMemory
             return;
         }
 
+        // An Ultimax cartridge leaves the machine with 4K of RAM. Writes
+        // anywhere else have nowhere to go.
+        if (Ultimax && address >= 0x1000)
+        {
+            return;
+        }
+
         // Everything else lands in RAM, including writes to addresses where
         // a ROM is currently showing.
         _ram[address] = value;
@@ -194,15 +230,41 @@ public sealed class C64Memory : IBus, IVicMemory
         _cia2 = cia2;
     }
 
-    private bool BasicVisible => Port.LoRam && Port.HiRam;
+    // The two lines a cartridge uses to ask for room. Both rest high.
+    private bool GameLine => Cartridge?.GameLine ?? true;
 
-    private bool KernalVisible => Port.HiRam;
+    private bool ExromLine => Cartridge?.ExromLine ?? true;
+
+    // GAME low with EXROM high is the odd one out. It's there for
+    // cartridges written for the Ultimax, a cut-down relative of the C64
+    // sold briefly in Japan, and it turns the machine into one: 4K of
+    // RAM, cartridge ROM at $8000 and at $E000 in place of the KERNAL,
+    // the I/O area, and nothing anywhere else, whatever the processor
+    // port says.
+    private bool Ultimax => !GameLine && ExromLine;
+
+    // What follows is the machine's address decoding, which on the real
+    // board is one chip, the PLA. Each area of memory shows one of
+    // several things depending on the three lines of the processor port
+    // and the two from the expansion port.
+    private bool RomLowVisible => Ultimax || (!ExromLine && Port.LoRam && Port.HiRam);
+
+    private bool RomHighVisible => !ExromLine && !GameLine && Port.HiRam;
+
+    private bool BasicVisible => GameLine && Port.LoRam && Port.HiRam;
+
+    /// <summary>
+    /// Whether the CPU sees the KERNAL ROM at $E000-$FFFF right now.
+    /// </summary>
+    internal bool KernalVisible => Port.HiRam && !Ultimax;
 
     // With both LORAM and HIRAM low, the whole machine is RAM and CHAREN
     // stops mattering.
-    private bool IoVisible => Port.CharEn && (Port.LoRam || Port.HiRam);
+    private bool IoVisible => Ultimax || (Port.CharEn && (Port.LoRam || Port.HiRam));
 
-    private bool CharacterVisible => !Port.CharEn && (Port.LoRam || Port.HiRam);
+    // A 16K cartridge changes one thing here: with it plugged in, LORAM
+    // on its own no longer brings the character ROM in.
+    private bool CharacterVisible => !Ultimax && !Port.CharEn && (Port.HiRam || (Port.LoRam && GameLine));
 
     private byte ReadVisible(ushort address)
     {
@@ -214,6 +276,12 @@ public sealed class C64Memory : IBus, IVicMemory
             case 0x0001:
                 return Port.Data;
 
+            case >= 0x8000 and <= 0x9FFF when RomLowVisible:
+                return Cartridge!.ReadRomLow(address - 0x8000);
+
+            case >= 0xA000 and <= 0xBFFF when RomHighVisible:
+                return Cartridge!.ReadRomHigh(address - 0xA000);
+
             case >= 0xA000 and <= 0xBFFF when BasicVisible:
                 return _basic[address - 0xA000];
 
@@ -223,8 +291,15 @@ public sealed class C64Memory : IBus, IVicMemory
             case >= 0xD000 and <= 0xDFFF when CharacterVisible:
                 return _character[address - 0xD000];
 
+            case >= 0xE000 when Ultimax:
+                return Cartridge!.ReadRomHigh(address - 0xE000);
+
             case >= 0xE000 when KernalVisible:
                 return _kernal[address - 0xE000];
+
+            // The parts of an Ultimax's memory with nothing in them.
+            case >= 0x1000 when Ultimax:
+                return _vic is not null ? _vic.BusData : _lastOnBus;
 
             default:
                 return _ram[address];
@@ -258,6 +333,18 @@ public sealed class C64Memory : IBus, IVicMemory
         if (address is >= 0xDD00 and <= 0xDDFF && _cia2 is not null)
         {
             return _cia2.Read(address);
+        }
+
+        // The last two pages belong to the expansion port.
+        if (address >= 0xDE00 && Cartridge is not null)
+        {
+            var answer = address <= 0xDEFF
+                ? Cartridge.ReadIo1((byte)address)
+                : Cartridge.ReadIo2((byte)address);
+            if (answer is { } value)
+            {
+                return value;
+            }
         }
 
         // Nothing lives here, so what comes back is whatever the video
@@ -294,6 +381,16 @@ public sealed class C64Memory : IBus, IVicMemory
         if (address is >= 0xDD00 and <= 0xDDFF)
         {
             _cia2?.Write(address, value);
+            return;
+        }
+
+        if (address is >= 0xDE00 and <= 0xDEFF)
+        {
+            Cartridge?.WriteIo1((byte)address, value);
+        }
+        else if (address >= 0xDF00)
+        {
+            Cartridge?.WriteIo2((byte)address, value);
         }
     }
 }
