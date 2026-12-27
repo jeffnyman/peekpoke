@@ -66,16 +66,17 @@ Get-PinnedFiles `
     -Marker 'tests/testsuite-2.15/bin/cia1ta' `
     -Description 'Lorenz test suite'
 
-# Video and sound chip test programs from the VICE project's test collection.
-# These are programs that run on a C64, not emulator code, along with the
-# pictures of what many of them should put on the screen. The collection
-# doesn't state a license, so it stays out of this repo, and only the two
-# chips' sections are fetched (about 180 MB, most of it pictures). It lives
-# in VICE's Subversion repository, and this is a git mirror of it.
+# Video chip, sound chip, and cartridge test programs from the VICE
+# project's test collection. These are programs that run on a C64, not
+# emulator code, along with the pictures of what many of them should put on
+# the screen. The collection doesn't state a license, so it stays out of
+# this repo, and only the sections used here are fetched (about 190 MB,
+# most of it pictures). It lives in VICE's Subversion repository, and this
+# is a git mirror of it.
 Get-PinnedFiles `
     -Name 'vice-testprogs' `
     -Repo 'https://github.com/libsidplayfp/VICE-testprogs' `
     -Commit 'e7aa2aab2e5ac4208fcd53acd4bb237902149e4f' `
-    -Patterns '/VICII/', '/SID/' `
-    -Marker 'VICII/videomode/references/videomode1.prg.png' `
-    -Description 'VICE video and sound chip test programs'
+    -Patterns '/VICII/', '/SID/', '/C64/carts/', '/testbench/selftest/' `
+    -Marker 'C64/carts/8kgame.crt' `
+    -Description 'VICE video chip, sound chip, and cartridge test programs'

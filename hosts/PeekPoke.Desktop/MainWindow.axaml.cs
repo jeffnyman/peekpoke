@@ -13,6 +13,7 @@ using Avalonia.Platform.Storage;
 using PeekPoke.Chips;
 using PeekPoke.Machines.C64;
 using PeekPoke.Media;
+using PeekPoke.Peripherals;
 
 namespace PeekPoke.Desktop;
 
@@ -75,7 +76,7 @@ public partial class MainWindow : Window
 
         _c64 = new Commodore64(roms);
         Picture.Source = _bitmap;
-        Status.Text = "Nothing in the drive. Open a .prg or .d64, or drop one on the window.";
+        Status.Text = "Nothing in the drive. Open a .prg, a .d64, or a .crt cartridge, or drop one on the window.";
 
         _speakers = SdlAudioOutput.TryOpen(_c64.Sid.SampleRate, out var noSound);
         _sound = new Sound(_speakers);
@@ -258,11 +259,11 @@ public partial class MainWindow : Window
 
         var picked = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Open a program or a disk image",
+            Title = "Open a program, a disk image, or a cartridge",
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("C64 programs and disks") { Patterns = ["*.prg", "*.d64"] },
+                new FilePickerFileType("C64 programs, disks, and cartridges") { Patterns = ["*.prg", "*.d64", "*.crt"] },
                 FilePickerFileTypes.All,
             ],
         });
@@ -295,6 +296,19 @@ public partial class MainWindow : Window
 
     private void OnResetClicked(object? sender, RoutedEventArgs e) => _c64?.Reset();
 
+    private void OnUnplugClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_c64 is null || _c64.Cartridge is null)
+        {
+            return;
+        }
+
+        _c64.Cartridge = null;
+        _c64.Reset();
+        Title = "PeekPoke";
+        Status.Text = "Cartridge unplugged.";
+    }
+
     private void OnExitClicked(object? sender, RoutedEventArgs e) => Close();
 
     // Puts a file in the drive. It isn't loaded: that's the C64's job,
@@ -302,6 +316,12 @@ public partial class MainWindow : Window
     private void Insert(string path)
     {
         var name = Path.GetFileName(path);
+
+        if (Path.GetExtension(path).Equals(".crt", StringComparison.OrdinalIgnoreCase))
+        {
+            PlugIn(path, name);
+            return;
+        }
 
         try
         {
@@ -320,5 +340,23 @@ public partial class MainWindow : Window
         Status.Text = _keys.Symbolic
             ? $"{name} is in the drive. Type LOAD\"*\",8 and then RUN."
             : $"{name} is in the drive. Type LOAD\"*\",8 and then RUN. The quote is Shift+2 and the asterisk is the ] key.";
+    }
+    // Plugs a cartridge in. That's done with the power off on a real
+    // machine, so this resets it, and the cartridge starts by itself.
+    private void PlugIn(string path, string name)
+    {
+        try
+        {
+            _c64!.Cartridge = Cartridge.FromCrt(CrtFile.Parse(File.ReadAllBytes(path)));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            Status.Text = $"Couldn't plug in {name}. {error.Message}";
+            return;
+        }
+
+        _c64.Reset();
+        Title = $"PeekPoke - {name}";
+        Status.Text = $"{name} is plugged in.";
     }
 }
