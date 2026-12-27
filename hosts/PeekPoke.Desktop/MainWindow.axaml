@@ -15,6 +15,7 @@
       </MenuItem>
       <MenuItem Header="_Machine">
         <MenuItem Header="_Reset" Click="OnResetClicked" />
+        <MenuItem Header="_Unplug cartridge" Click="OnUnplugClicked" />
       </MenuItem>
       <MenuItem Header="_Sound">
         <MenuItem x:Name="Mute" Header="_Mute" ToggleType="CheckBox" Click="OnMuteChanged" />

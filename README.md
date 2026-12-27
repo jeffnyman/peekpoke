@@ -2,7 +2,7 @@
 
 PeekPoke is a Commodore 64 emulator written in C#, with the Commodore 128 on the list for later. The plan is to ship the core as a NuGet package, so you can drop a C64 into your own .NET project and drive it however you like.
 
-Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. There's a small desktop app in the repo that puts all of that in a window. There are two joystick ports as well, and the sound chip makes sound, filter and all. There's no true disk drive.
+Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. There's a small desktop app in the repo that puts all of that in a window. There are two joystick ports as well, the sound chip makes sound, filter and all, and the expansion port takes cartridges. There's no true disk drive.
 
 ## What I'm going for
 
@@ -39,6 +39,8 @@ To run something, open a `.prg` or `.d64` from the File menu, drop one on the wi
 LOAD"*",8
 RUN
 ```
+
+A `.crt` cartridge image opens the same three ways, and that one does start by itself: the machine resets with the cartridge plugged in, as if you'd pushed it in with the power off. Unplug it again from the Machine menu. Plain 8K and 16K cartridges work, and so do the common designs that switch between banks of ROM (Ocean, Magic Desk, the C64 Game System, Dinamic, and Simons' BASIC). Freezer cartridges and ones with memory you can write to don't yet, and the app will tell you if you hand it one of those.
 
 The keyboard works one of two ways, and the Keyboard menu switches between them.
 
@@ -95,6 +97,8 @@ The video chip gets the same treatment from a different source: test programs ou
 Another 131 can't check themselves, because what they test is what ends up on the screen: split screens, opened borders, scrolling tricks, sprites stretched or recolored halfway across. For those the collection keeps a picture of what a real machine shows, and the test compares the frame PeekPoke drew against it, pixel for pixel. The collection has eight more like that for this chip that don't match yet. They're off by anywhere from six pixels to a few hundred, and the test file says which they are and what's known about why.
 
 The sound chip has its own section of that collection, and 102 of its programs run here too. They can't hear anything, so they stick to what a program can read back from the chip: the third voice's oscillator and envelope. Within that they're thorough, down to which cycle an envelope step lands on. More than half of them are about one strange corner: what happens when you select the noise waveform together with another one, which on a real chip reaches back and changes the noise generator itself.
+
+A few cartridge images in that collection check themselves too. Two of them map out everything the CPU can see with a cartridge in, for every setting of the banking lines, and those pass.
 
 Selecting several waveforms at once is the one place where the chip stops being digital, and no formula for it exists. What's here is a small model with a handful of numbers fitted to samples of a real chip that ship with those test programs. Against those samples it gets the oscillator's readback right for all but a few values in a few thousand, and for the worst combination (triangle with pulse) about 97 in 100. Real chips don't agree with each other any better than that.
 

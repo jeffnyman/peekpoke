@@ -2,7 +2,7 @@ namespace PeekPoke.Desktop;
 
 /// <summary>What was asked for on the command line.</summary>
 /// <param name="RomDirectory">Where to look for the ROMs, if it was said.</param>
-/// <param name="FileToOpen">A program or disk image to put in the drive at startup, if one was named.</param>
+/// <param name="FileToOpen">A program or disk image to put in the drive at startup, or a cartridge to plug in, if one was named.</param>
 internal sealed record Options(string? RomDirectory, string? FileToOpen)
 {
     /// <summary>
