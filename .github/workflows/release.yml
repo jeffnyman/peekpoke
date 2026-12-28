@@ -20,8 +20,8 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-dotnet@v6
         with:
           global-json-file: global.json
       - name: Check the tag against the project's version
@@ -31,7 +31,7 @@ jobs:
           if ("v$version" -ne $env:GITHUB_REF_NAME) {
             throw "The tag is $env:GITHUB_REF_NAME, but the project says its version is $version."
           }
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: testdata
           key: testdata-${{ hashFiles('scripts/fetch-test-data.ps1') }}
@@ -45,7 +45,7 @@ jobs:
       - name: Check the package
         shell: pwsh
         run: ./scripts/check-package.ps1
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: package
           path: artifacts/package
