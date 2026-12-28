@@ -27,6 +27,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 $expected = @{
     '.nupkg'  = @(
         '^README\.md$',
+        '^icon\.png$',
         '^lib/net10\.0/PeekPoke\.dll$',
         '^lib/net10\.0/PeekPoke\.xml$',
         '^PeekPoke\.nuspec$',
