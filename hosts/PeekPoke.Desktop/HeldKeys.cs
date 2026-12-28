@@ -36,6 +36,18 @@ internal sealed class HeldKeys
     /// <summary>The control port the joystick is in: 1, 2, or 0 for neither.</summary>
     public int JoystickPort { get; set; } = 2;
 
+    /// <summary>
+    /// Moves the joystick to the other control port. Games don't agree
+    /// on which port they want, and the only way to find out is to try.
+    /// An unplugged joystick stays unplugged.
+    /// </summary>
+    public void SwapJoystickPort() => JoystickPort = JoystickPort switch
+    {
+        1 => 2,
+        2 => 1,
+        _ => JoystickPort,
+    };
+
     /// <summary>Whether the arrow keys steer the joystick instead of moving the cursor.</summary>
     public bool ArrowKeysSteer { get; set; }
 

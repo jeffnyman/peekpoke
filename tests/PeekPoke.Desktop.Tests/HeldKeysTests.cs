@@ -258,6 +258,36 @@ public sealed class HeldKeysTests
     }
 
     [Fact]
+    public void SwappingMovesTheJoystickToTheOtherPortAndBack()
+    {
+        Press(PhysicalKey.NumPad0, null);
+
+        _keys.SwapJoystickPort();
+        _keys.Apply(_keyboard, _joystick1, _joystick2);
+
+        Assert.Equal(1, _keys.JoystickPort);
+        Assert.Equal(JoystickSwitches.Fire, _joystick1.Closed);
+        Assert.Equal(JoystickSwitches.None, _joystick2.Closed);
+
+        _keys.SwapJoystickPort();
+        _keys.Apply(_keyboard, _joystick1, _joystick2);
+
+        Assert.Equal(2, _keys.JoystickPort);
+        Assert.Equal(JoystickSwitches.None, _joystick1.Closed);
+        Assert.Equal(JoystickSwitches.Fire, _joystick2.Closed);
+    }
+
+    [Fact]
+    public void SwappingLeavesAnUnpluggedJoystickUnplugged()
+    {
+        _keys.JoystickPort = 0;
+
+        _keys.SwapJoystickPort();
+
+        Assert.Equal(0, _keys.JoystickPort);
+    }
+
+    [Fact]
     public void JoystickCanBeMovedToPortOneOrUnplugged()
     {
         Press(PhysicalKey.NumPad4, "4");

@@ -104,7 +104,7 @@ A real joystick or gamepad works if you have one: plug it in and it steers, befo
 
 Without one, the numeric keypad is the joystick: 8, 4, 6, and 2 for the directions, the corners for diagonals, and 0, 5, or the right Ctrl key to fire. If your keyboard has no keypad, the Joystick menu can hand the job to the arrow keys instead.
 
-The same menu says which port the joystick is plugged into, whichever way you're steering it. It starts in port 2, which is the one most games want.
+The same menu says which port the joystick is plugged into, whichever way you're steering it. It starts in port 2, which is the one most games want. Some want port 1, and the only way to find out is to try, so F12 swaps it to the other port without a trip through the menu.
 
 One thing that will look like a bug and isn't: on a C64 the joystick ports share their wires with the keyboard. Hold the stick over while you type, or plug it into port 1 and wiggle it at the BASIC prompt, and you get garbage characters. The real machine does exactly that.
 
