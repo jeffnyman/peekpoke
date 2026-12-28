@@ -39,6 +39,12 @@ internal sealed class HeldKeys
     /// <summary>Whether the arrow keys steer the joystick instead of moving the cursor.</summary>
     public bool ArrowKeysSteer { get; set; }
 
+    /// <summary>
+    /// What a real joystick or gamepad is doing right now. It steers the
+    /// same C64 joystick the keys do.
+    /// </summary>
+    public JoystickSwitches Controller { get; set; }
+
     /// <summary>Takes note of a key going down.</summary>
     /// <param name="key">Which key, by where it is on the keyboard.</param>
     /// <param name="symbol">The text the key press produced, if it produced any.</param>
@@ -91,7 +97,7 @@ internal sealed class HeldKeys
     public void Apply(C64Keyboard keyboard, C64Joystick joystick1, C64Joystick joystick2)
     {
         var steering = JoystickPort != 0;
-        var stick = JoystickSwitches.None;
+        var stick = Controller;
         var shift = ShiftRule.AsHeld;
 
         keyboard.ReleaseAll();

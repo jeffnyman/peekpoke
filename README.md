@@ -100,7 +100,11 @@ Some keys don't type a character at all, and those are the same either way:
 
 The arrow keys and F1 through F8 all work. A C64 only has half of those and gets the rest with shift, and the app holds shift down for you.
 
-The numeric keypad is the joystick: 8, 4, 6, and 2 for the directions, the corners for diagonals, and 0, 5, or the right Ctrl key to fire. If your keyboard has no keypad, the Joystick menu can hand the job to the arrow keys instead. The same menu says which port the joystick is plugged into. It starts in port 2, which is the one most games want.
+A real joystick or gamepad works if you have one: plug it in and it steers, before or after the app starts. On a gamepad that's the direction pad or the left stick, with any of the four face buttons to fire. On a joystick it's the stick or the hat switch on top, and every button fires.
+
+Without one, the numeric keypad is the joystick: 8, 4, 6, and 2 for the directions, the corners for diagonals, and 0, 5, or the right Ctrl key to fire. If your keyboard has no keypad, the Joystick menu can hand the job to the arrow keys instead.
+
+The same menu says which port the joystick is plugged into, whichever way you're steering it. It starts in port 2, which is the one most games want.
 
 One thing that will look like a bug and isn't: on a C64 the joystick ports share their wires with the keyboard. Hold the stick over while you type, or plug it into port 1 and wiggle it at the BASIC prompt, and you get garbage characters. The real machine does exactly that.
 
