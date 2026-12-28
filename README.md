@@ -14,6 +14,34 @@ Fair warning: this is early days. The CPU is done and well tested, and the machi
 
 PeekPoke doesn't include any Commodore ROMs, and it never will. Those are still under copyright. Instead, the library asks you for them through a ROM provider, so you point it at ROM images you already have.
 
+## Using the library
+
+The package is `PeekPoke`, and it's a preview, so it needs the flag:
+
+```
+dotnet add package PeekPoke --prerelease
+```
+
+Then a machine is a few lines. You run it a frame at a time and take the picture and the sound from it:
+
+```csharp
+using PeekPoke.Chips;
+using PeekPoke.Machines.C64;
+using PeekPoke.Roms;
+
+var roms = C64RomSet.Load(new DirectoryRomProvider("roms"));
+var c64 = new Commodore64(roms);
+
+var pixels = new int[VicII.FrameWidth * VicII.FrameHeight];
+var sound = new float[4096];
+
+c64.RunFrame();
+VicIIPalette.ToArgb(c64.Vic.Frame, pixels);
+var count = c64.Sid.ReadSamples(sound);
+```
+
+There's more in [the package's own readme](src/PeekPoke/PACKAGE.md): keys, joysticks, disks, and cartridges.
+
 ## Building
 
 You'll need the .NET 10 SDK.
