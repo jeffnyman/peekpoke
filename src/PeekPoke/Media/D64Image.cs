@@ -74,6 +74,9 @@ public sealed class D64Image : IFileSource
         }
     }
 
+    /// <summary>How many tracks the image holds: 35, or 40 for an extended one.</summary>
+    public int Tracks => _tracks;
+
     /// <summary>
     /// The files in the directory, in the order they appear on the disk.
     /// Slots that have been wiped clean are left out.
@@ -110,6 +113,26 @@ public sealed class D64Image : IFileSource
         }
 
         return new D64Image(bytes.ToArray(), tracks);
+    }
+
+    /// <summary>How many sectors a track holds. The outer tracks are longer, so they hold more.</summary>
+    /// <param name="track">The track, counting from 1.</param>
+    /// <returns>21, 19, 18 or 17.</returns>
+    public static int SectorsOnTrack(int track) => SectorsOn(track);
+
+    /// <summary>Reads one sector as it sits in the image.</summary>
+    /// <param name="track">The track, counting from 1.</param>
+    /// <param name="sector">The sector on that track, counting from 0.</param>
+    /// <returns>The sector's 256 bytes.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The disk has no such sector.</exception>
+    public ReadOnlySpan<byte> ReadSector(int track, int sector)
+    {
+        if (!Exists(track, sector) || sector < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(sector), $"There is no sector {sector} on track {track}.");
+        }
+
+        return Sector(track, sector);
     }
 
     /// <summary>Reads the whole of a file by following its chain of sectors.</summary>
