@@ -2,7 +2,7 @@
 
 PeekPoke is a Commodore 64 emulator core for .NET. It's a library, not an app: it doesn't open a window, start a thread, or look at the clock. You tell it to run, and it hands you back a picture and some sound. What you do with those is up to you.
 
-This is a preview. It works, and a good deal of real software runs on it, but the API can still change between previews.
+This is an early version. It works, and a good deal of real software runs on it, but until it reaches 1.0 the API can still change from one version to the next.
 
 ## You bring the ROMs
 
