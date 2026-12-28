@@ -126,6 +126,15 @@ public partial class MainWindow : Window
     /// <inheritdoc />
     protected override void OnKeyDown(KeyEventArgs e)
     {
+        // F12 isn't a key a C64 has, so it's free to be the quick way
+        // to move the joystick to the other port.
+        if (_c64 is not null && e.PhysicalKey == PhysicalKey.F12 && e.KeyModifiers == KeyModifiers.None)
+        {
+            SwapJoystickPort();
+            e.Handled = true;
+            return;
+        }
+
         // Leave Alt alone, so the menus can still be reached from the
         // keyboard.
         if (_c64 is null || e.KeyModifiers.HasFlag(KeyModifiers.Alt) || !_keys.Press(e.PhysicalKey, e.KeySymbol))
@@ -173,6 +182,22 @@ public partial class MainWindow : Window
     private void OnJoystickPortChanged(object? sender, RoutedEventArgs e)
     {
         _keys.JoystickPort = ReferenceEquals(sender, JoystickInPort1) ? 1 : ReferenceEquals(sender, JoystickInPort2) ? 2 : 0;
+        ShowJoystickPort();
+    }
+
+    private void OnSwapPortsClicked(object? sender, RoutedEventArgs e) => SwapJoystickPort();
+
+    private void SwapJoystickPort()
+    {
+        _keys.SwapJoystickPort();
+        ShowJoystickPort();
+        Status.Text = _keys.JoystickPort == 0
+            ? "The joystick is unplugged. Plug it into a port from the Joystick menu."
+            : $"The joystick is now in port {_keys.JoystickPort}.";
+    }
+
+    private void ShowJoystickPort()
+    {
         JoystickInPort1.IsChecked = _keys.JoystickPort == 1;
         JoystickInPort2.IsChecked = _keys.JoystickPort == 2;
         JoystickUnplugged.IsChecked = _keys.JoystickPort == 0;
