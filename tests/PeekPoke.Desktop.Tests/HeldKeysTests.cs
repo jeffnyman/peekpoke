@@ -208,6 +208,55 @@ public sealed class HeldKeysTests
         Assert.Equal(JoystickSwitches.None, _joystick1.Closed);
     }
 
+    // A real joystick steers the same C64 joystick the keypad does.
+    [Fact]
+    public void RealControllerSteersTheJoystickInTheChosenPort()
+    {
+        _keys.Controller = JoystickSwitches.Left | JoystickSwitches.Fire;
+        _keys.Apply(_keyboard, _joystick1, _joystick2);
+
+        Assert.Equal(JoystickSwitches.Left | JoystickSwitches.Fire, _joystick2.Closed);
+        Assert.Equal(JoystickSwitches.None, _joystick1.Closed);
+
+        _keys.JoystickPort = 1;
+        _keys.Apply(_keyboard, _joystick1, _joystick2);
+
+        Assert.Equal(JoystickSwitches.Left | JoystickSwitches.Fire, _joystick1.Closed);
+        Assert.Equal(JoystickSwitches.None, _joystick2.Closed);
+    }
+
+    [Fact]
+    public void RealControllerAndKeypadAddUp()
+    {
+        _keys.Controller = JoystickSwitches.Up;
+        Press(PhysicalKey.NumPad0, null);
+
+        Assert.Equal(JoystickSwitches.Up | JoystickSwitches.Fire, _joystick2.Closed);
+    }
+
+    [Fact]
+    public void RealControllerDoesNothingWhileTheJoystickIsUnplugged()
+    {
+        _keys.JoystickPort = 0;
+        _keys.Controller = JoystickSwitches.Fire;
+        _keys.Apply(_keyboard, _joystick1, _joystick2);
+
+        Assert.Equal(JoystickSwitches.None, _joystick1.Closed);
+        Assert.Equal(JoystickSwitches.None, _joystick2.Closed);
+    }
+
+    // Letting go of the stick has to let go of the C64's.
+    [Fact]
+    public void RealControllerLetGoLetsGoOfTheJoystick()
+    {
+        _keys.Controller = JoystickSwitches.Right;
+        _keys.Apply(_keyboard, _joystick1, _joystick2);
+        _keys.Controller = JoystickSwitches.None;
+        _keys.Apply(_keyboard, _joystick1, _joystick2);
+
+        Assert.Equal(JoystickSwitches.None, _joystick2.Closed);
+    }
+
     [Fact]
     public void JoystickCanBeMovedToPortOneOrUnplugged()
     {

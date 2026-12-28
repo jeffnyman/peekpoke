@@ -52,6 +52,8 @@ public partial class MainWindow : Window
     private readonly HeldKeys _keys = new();
     private readonly SdlAudioOutput? _speakers;
     private readonly Sound? _sound;
+    private readonly SdlControllers? _controllers;
+    private IReadOnlyList<string> _controllerNames = [];
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private TimeSpan _owed;
     private TimeSpan _lastTime;
@@ -86,6 +88,8 @@ public partial class MainWindow : Window
             Status.Text = $"No sound: {noSound}";
         }
 
+        _controllers = SdlControllers.TryOpen(out _);
+
         Deactivated += OnDeactivated;
         DragDrop.SetAllowDrop(this, true);
         AddHandler(DragDrop.DropEvent, OnDrop);
@@ -115,6 +119,7 @@ public partial class MainWindow : Window
         Picture.Source = null;
         _bitmap.Dispose();
         _speakers?.Dispose();
+        _controllers?.Dispose();
         base.OnClosed(e);
     }
 
@@ -214,6 +219,8 @@ public partial class MainWindow : Window
             _owed = FrameTime * MostFramesToCatchUp;
         }
 
+        ReadControllers();
+
         var drawn = false;
         while (_owed >= FrameTime)
         {
@@ -229,6 +236,41 @@ public partial class MainWindow : Window
         }
 
         RequestAnimationFrame(OnAnimationFrame);
+    }
+
+    // A real joystick doesn't send word when it moves the way a key
+    // does. It has to be asked, so it's asked once for every redraw.
+    private void ReadControllers()
+    {
+        if (_controllers is null)
+        {
+            return;
+        }
+
+        // It's still read while another window is in front, so that one
+        // plugged in or pulled out then gets noticed, but it steers
+        // nothing until this window is the one in use again.
+        var switches = _controllers.Read();
+        if (!IsActive)
+        {
+            switches = JoystickSwitches.None;
+        }
+
+        if (!ReferenceEquals(_controllers.Names, _controllerNames))
+        {
+            if (ControllerMap.Announce(_controllerNames, _controllers.Names) is { } news)
+            {
+                Status.Text = news;
+            }
+
+            _controllerNames = _controllers.Names;
+        }
+
+        if (switches != _keys.Controller)
+        {
+            _keys.Controller = switches;
+            UpdateInputs();
+        }
     }
 
     private void ShowFrame()
