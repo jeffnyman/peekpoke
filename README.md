@@ -16,10 +16,10 @@ PeekPoke doesn't include any Commodore ROMs, and it never will. Those are still 
 
 ## Using the library
 
-The package is `PeekPoke`, and it's a preview, so it needs the flag:
+The package is `PeekPoke`:
 
 ```
-dotnet add package PeekPoke --prerelease
+dotnet add package PeekPoke
 ```
 
 Then a machine is a few lines. You run it a frame at a time and take the picture and the sound from it:

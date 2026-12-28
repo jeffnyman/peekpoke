@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a tag like v0.1.0-preview.1 publishes that version of the package
+# Pushing a tag like v0.1.0 publishes that version of the package
 # to nuget.org. The tag has to match the version in src/PeekPoke/PeekPoke.csproj,
 # so a release is always a version that went through a pull request.
 #
