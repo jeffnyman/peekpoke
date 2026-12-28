@@ -3,20 +3,24 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>PeekPoke</PackageId>
-    <Version>0.1.0-alpha.1</Version>
+    <Version>0.1.0-preview.1</Version>
     <Authors>Jeff Nyman</Authors>
-    <Description>A cleanroom Commodore 64/128 emulator core. Headless and deterministic: you bring the ROMs and the screen.</Description>
-    <PackageTags>commodore;c64;c128;emulator;6502;retro</PackageTags>
+    <Description>A cleanroom Commodore 64 emulator core. Headless and deterministic: you bring the ROMs and the screen.</Description>
+    <PackageTags>commodore;c64;emulator;6502;6510;sid;vic-ii;retro</PackageTags>
     <PackageProjectUrl>https://github.com/jeffnyman/peekpoke</PackageProjectUrl>
     <RepositoryUrl>https://github.com/jeffnyman/peekpoke</RepositoryUrl>
     <RepositoryType>git</RepositoryType>
     <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <PublishRepositoryUrl>true</PublishRepositoryUrl>
+    <EmbedUntrackedSources>true</EmbedUntrackedSources>
+    <IncludeSymbols>true</IncludeSymbols>
+    <SymbolPackageFormat>snupkg</SymbolPackageFormat>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="../../README.md" Pack="true" PackagePath="/" />
+    <None Include="PACKAGE.md" Pack="true" PackagePath="/README.md" />
   </ItemGroup>
 
 </Project>

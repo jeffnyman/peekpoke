@@ -1,0 +1,76 @@
+# PeekPoke
+
+PeekPoke is a Commodore 64 emulator core for .NET. It's a library, not an app: it doesn't open a window, start a thread, or look at the clock. You tell it to run, and it hands you back a picture and some sound. What you do with those is up to you.
+
+This is a preview. It works, and a good deal of real software runs on it, but the API can still change between previews.
+
+## You bring the ROMs
+
+PeekPoke doesn't include any Commodore ROMs, and it never will, since those are still under copyright. You need the BASIC, KERNAL, and character ROM images from somewhere else, and you hand them over through a ROM provider. One that reads them from a directory comes in the box.
+
+## Running a machine
+
+```csharp
+using PeekPoke.Chips;
+using PeekPoke.Machines.C64;
+using PeekPoke.Roms;
+
+var roms = C64RomSet.Load(new DirectoryRomProvider("roms"));
+var c64 = new Commodore64(roms);
+
+var pixels = new int[VicII.FrameWidth * VicII.FrameHeight];
+var sound = new float[4096];
+
+while (true)
+{
+    // One PAL frame, a fiftieth of a second of C64 time.
+    c64.RunFrame();
+
+    // The picture, as 32-bit ARGB, 384 by 272.
+    VicIIPalette.ToArgb(c64.Vic.Frame, pixels);
+
+    // The sound made along the way: mono, 44,100 samples a second.
+    var count = c64.Sid.ReadSamples(sound);
+
+    // Draw the pixels, play the samples, and wait for the next frame.
+}
+```
+
+The machine never waits for anything, so pacing is yours to do. Run a frame fifty times a second and it's a C64. Run them as fast as you can and it's a test rig.
+
+## Keys and joysticks
+
+```csharp
+c64.Keyboard.Press(C64Key.A);
+c64.Keyboard.Release(C64Key.A);
+
+c64.Joystick2.Press(JoystickSwitches.Fire);
+c64.Joystick2.Release(JoystickSwitches.Fire);
+```
+
+The keyboard is the C64's own, key for key. A C64 types `"` with shift and 2, so that's what you press.
+
+## Programs, disks, and cartridges
+
+```csharp
+using PeekPoke.Media;
+using PeekPoke.Peripherals;
+
+// A disk image in the drive. LOAD"*",8 takes it from there.
+c64.FileSource = D64Image.Parse(File.ReadAllBytes("disk.d64"));
+
+// Or one program on its own.
+c64.FileSource = new SingleFileSource(PrgFile.Parse(File.ReadAllBytes("game.prg")));
+
+// A cartridge goes in with the power off, so reset after plugging it in.
+c64.Cartridge = Cartridge.FromCrt(CrtFile.Parse(File.ReadAllBytes("game.crt")));
+c64.Reset();
+```
+
+## What's in it, and what isn't
+
+In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg` and `.d64` loading, and `.crt` cartridges of the common kinds.
+
+Not yet: a true disk drive (so no fast loaders and no saving), tape, NTSC, and the Commodore 128.
+
+The source, the tests, and a small desktop app that puts all of this in a window are at https://github.com/jeffnyman/peekpoke.

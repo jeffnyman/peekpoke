@@ -25,3 +25,6 @@ jobs:
       - run: dotnet test --configuration Release --no-build
         env:
           PEEKPOKE_REQUIRE_TESTDATA: 1
+      - name: Check the package
+        shell: pwsh
+        run: ./scripts/check-package.ps1
