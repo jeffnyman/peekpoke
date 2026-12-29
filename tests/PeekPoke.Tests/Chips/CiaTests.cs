@@ -732,4 +732,64 @@ public sealed class CiaTests
             cia.TickTimeOfDay();
         }
     }
+
+    [Fact]
+    public void TheFlagPinFallingSetsItsInterruptFlag()
+    {
+        var cia = new Cia();
+        Assert.True(cia.Flag);
+
+        cia.Flag = false;
+
+        Assert.Equal(0x10, cia.Read(Interrupts));
+        Assert.Equal(0x00, cia.Read(Interrupts));
+    }
+
+    [Fact]
+    public void TheFlagPinRisingOrStayingLowDoesNothing()
+    {
+        var cia = new Cia { Flag = false };
+        cia.Read(Interrupts);
+
+        cia.Flag = false;
+        Assert.Equal(0x00, cia.Read(Interrupts));
+
+        cia.Flag = true;
+        Assert.Equal(0x00, cia.Read(Interrupts));
+
+        cia.Flag = false;
+        Assert.Equal(0x10, cia.Read(Interrupts));
+    }
+
+    [Fact]
+    public void TheFlagPinPullsTheInterruptLineOnlyWhenItIsSwitchedOn()
+    {
+        var cia = new Cia { Flag = false };
+        cia.Tick();
+        cia.Tick();
+        Assert.False(cia.InterruptLine);
+        cia.Read(Interrupts);
+        cia.Flag = true;
+
+        cia.Write(Interrupts, 0x90);
+        cia.Flag = false;
+        Assert.False(cia.InterruptLine);
+        cia.Tick();
+        cia.Tick();
+
+        Assert.True(cia.InterruptLine);
+        Assert.Equal(0x90, cia.Read(Interrupts));
+        Assert.False(cia.InterruptLine);
+    }
+
+    [Fact]
+    public void ResetLeavesTheFlagPinToWhateverIsHoldingIt()
+    {
+        var cia = new Cia { Flag = false };
+
+        cia.Reset();
+
+        Assert.False(cia.Flag);
+        Assert.Equal(0x00, cia.Read(Interrupts));
+    }
 }

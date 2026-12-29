@@ -50,7 +50,7 @@ c64.Joystick2.Release(JoystickSwitches.Fire);
 
 The keyboard is the C64's own, key for key. A C64 types `"` with shift and 2, so that's what you press.
 
-## Programs, disks, and cartridges
+## Programs, disks, tapes, and cartridges
 
 ```csharp
 using PeekPoke.Media;
@@ -101,10 +101,21 @@ drive.Disk = GcrDisk.Blank();
 
 A `.g64` goes back out with `ToG64()`, which keeps the disk's raw bit stream as it is.
 
+Then there's tape. Every machine has a cassette deck plugged in, and a `.tap` file is a tape for it. Nothing is caught and nothing is skipped here: the C64 times the pulses coming off the tape itself, so a fast loader works as well as the KERNAL's own slow one, and a load takes the minutes it always took. The one thing the C64 can't do is press the button, so that's your job.
+
+```csharp
+c64.Datasette.Tape = TapFile.Parse(File.ReadAllBytes("game.tap"));
+
+// Type LOAD, and once the screen says PRESS PLAY ON TAPE:
+c64.Datasette.Play();
+```
+
+`Stop()` lets the button back up and `Rewind()` winds the tape back to the start. The deck plays. It doesn't record yet.
+
 ## What's in it, and what isn't
 
-In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg`, `.t64` and `.d64` loading, `.crt` cartridges of the common kinds, and a true 1541 disk drive that reads and writes `.d64` and `.g64` disks.
+In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg`, `.t64` and `.d64` loading, `.crt` cartridges of the common kinds, a true 1541 disk drive that reads and writes `.d64` and `.g64` disks, and a cassette deck that plays `.tap` tapes.
 
-Not yet: tape, NTSC, and the Commodore 128.
+Not yet: saving to tape, NTSC, and the Commodore 128.
 
 The source, the tests, and a small desktop app that puts all of this in a window are at https://github.com/jeffnyman/peekpoke.

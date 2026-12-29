@@ -40,7 +40,7 @@ VicIIPalette.ToArgb(c64.Vic.Frame, pixels);
 var count = c64.Sid.ReadSamples(sound);
 ```
 
-There's more in [the package's own readme](src/PeekPoke/PACKAGE.md): keys, joysticks, disks, and cartridges.
+There's more in [the package's own readme](src/PeekPoke/PACKAGE.md): keys, joysticks, disks, tapes, and cartridges.
 
 ## Building
 

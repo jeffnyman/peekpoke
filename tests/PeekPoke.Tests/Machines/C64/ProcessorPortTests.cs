@@ -115,4 +115,59 @@ public sealed class ProcessorPortTests
 
         Assert.Equal(0x10, port.Data & 0x10);
     }
+
+    [Theory]
+    [InlineData(0x2F)]
+    [InlineData(0x00)]
+    public void CassetteSenseReadsLowWhileAButtonOnTheDeckIsDown(byte direction)
+    {
+        var port = new ProcessorPort { Direction = direction, Latch = 0xFF, CassetteSense = false };
+
+        Assert.Equal(0x00, port.Data & 0x10);
+
+        port.CassetteSense = true;
+        Assert.Equal(0x10, port.Data & 0x10);
+    }
+
+    [Fact]
+    public void CassetteSenseAsAnOutputReadsTheLatchWhateverTheDeckDoes()
+    {
+        var port = new ProcessorPort { Direction = 0x3F, Latch = 0x10, CassetteSense = false };
+
+        Assert.Equal(0x10, port.Data & 0x10);
+    }
+
+    [Fact]
+    public void ResetDoesNotLetGoOfAButtonOnTheDeck()
+    {
+        var port = new ProcessorPort { CassetteSense = false };
+
+        port.Reset();
+
+        Assert.False(port.CassetteSense);
+        Assert.Equal(0x07, port.Data);
+    }
+
+    [Theory]
+    [InlineData(0x2F, 0x00, true)]
+    [InlineData(0x2F, 0x20, false)]
+    [InlineData(0x0F, 0x00, false)]
+    [InlineData(0x00, 0x00, false)]
+    [InlineData(0x20, 0x1F, true)]
+    public void TheCassetteMotorRunsWhileItsLineIsAnOutputAndLow(byte direction, byte latch, bool runs)
+    {
+        var port = new ProcessorPort { Direction = direction, Latch = latch };
+
+        Assert.Equal(runs, port.CassetteMotor);
+    }
+
+    [Theory]
+    [InlineData(0x08, 0x08, true)]
+    [InlineData(0x08, 0x00, false)]
+    public void TheCassetteWriteLineCarriesItsBitOfTheLatch(byte direction, byte latch, bool high)
+    {
+        var port = new ProcessorPort { Direction = direction, Latch = latch };
+
+        Assert.Equal(high, port.CassetteWrite);
+    }
 }

@@ -79,7 +79,27 @@ public sealed class ProcessorPort
     /// Bit 5, the cassette motor line, reads low as an input.
     /// </para>
     /// </remarks>
-    public byte Data => (byte)((Latch & Direction) | ((PulledHigh | (_held & Floating)) & ~Direction));
+    public byte Data => (byte)((Latch & Direction) | ((Pulled | (_held & Floating)) & ~Direction));
+
+    /// <summary>
+    /// The level on the cassette sense line, which the deck pulls low
+    /// while any of its buttons is pressed down. High with no deck, or
+    /// with nothing pressed. It's set from outside and a reset doesn't
+    /// change it.
+    /// </summary>
+    public bool CassetteSense { get; set; } = true;
+
+    /// <summary>
+    /// Whether the port is telling the cassette deck's motor to run. The
+    /// line works upside down: the motor runs while it's an output and
+    /// low.
+    /// </summary>
+    public bool CassetteMotor => (Direction & 0x20) != 0 && (Latch & 0x20) == 0;
+
+    /// <summary>The level on the cassette write line, which is what gets recorded.</summary>
+    public bool CassetteWrite => (Data & 0x08) != 0;
+
+    private int Pulled => CassetteSense ? PulledHigh : PulledHigh & ~0x10;
 
     /// <summary>
     /// The LORAM line. When low, the BASIC ROM is switched out.
