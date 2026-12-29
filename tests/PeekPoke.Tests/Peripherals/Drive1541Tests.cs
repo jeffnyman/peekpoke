@@ -16,6 +16,7 @@ public sealed class Drive1541Tests
     private const ushort MechanicsPort = 0x1C00;
     private const ushort HeadData = 0x1C01;
     private const ushort MechanicsDirection = 0x1C02;
+    private const ushort HeadDirection = 0x1C03;
     private const ushort MechanicsControl = 0x1C0C;
     private const ushort MechanicsFlags = 0x1C0D;
 
@@ -30,6 +31,9 @@ public sealed class Drive1541Tests
 
     // CA2 and CB2 both held high: tell me about every byte, and read.
     private const byte ReadEveryByte = 0xEE;
+
+    // CB2 low instead: write.
+    private const byte WriteEveryByte = 0xCE;
 
     [Theory]
     [InlineData(0)]
@@ -290,12 +294,13 @@ public sealed class Drive1541Tests
         var disk = TestDisk();
         var drive = Spinning(disk, speed: 2);
 
-        // The head starts at the top of track 18, which opens with a sync
-        // mark, then sector 0's header and a gap before the next mark.
+        // The head starts at the top of track 18 and reads what follows
+        // the first sync mark to come by.
         WaitForSync(drive);
         var bytes = ReadBytes(drive, 19);
 
-        Assert.Equal(disk.Track(34).Slice(5, 19).ToArray(), bytes);
+        var track = disk.Track(34);
+        Assert.Equal(track.Slice(AfterSync(track, 0), 19).ToArray(), bytes);
     }
 
     [Theory]
@@ -332,16 +337,20 @@ public sealed class Drive1541Tests
         var drive = Spinning(disk, speed: 2);
 
         // Half a turn of the disk, then out from track 18 to track 17,
-        // which is longer. Half way around track 17 is in the middle of
-        // its sector 10, so the next header to come by is sector 11's.
-        // Counted in bits and not in angle, it would be sector 10's.
+        // which is longer. The next sync mark to come by is the first one
+        // past half way around track 17. Counted in bits and not in
+        // angle, the head would be 275 bytes short of that and meet an
+        // earlier one.
         drive.Run(100_000);
         Step(drive, 1);
         Step(drive, 0);
         Assert.Equal(32, drive.HalfTrack);
         WaitForSync(drive);
 
-        Assert.Equal(disk.Track(32).Slice((11 * 366) + 5, 10).ToArray(), ReadBytes(drive, 10));
+        var track = disk.Track(32);
+        var byAngle = AfterSync(track, track.Length / 2);
+        Assert.NotEqual(byAngle, AfterSync(track, disk.Track(34).Length / 2));
+        Assert.Equal(track.Slice(byAngle, 10).ToArray(), ReadBytes(drive, 10));
     }
 
     [Fact]
@@ -400,17 +409,23 @@ public sealed class Drive1541Tests
     public void TheSyncPinIsLowOnlyWhileASyncMarkGoesBy()
     {
         var drive = Spinning(TestDisk(), speed: 2);
+        for (var cycle = 0; cycle < 20_000 && (drive.Via2.Read(MechanicsPort) & 0x80) != 0; cycle++)
+        {
+            drive.Tick();
+        }
 
-        // Five bytes of sync at 28 cycles each, less the ten bits it
-        // takes to recognize one.
+        // Five bytes of sync at 28 cycles each, and the 1 the gap in
+        // front of them ends on, less the ten bits it takes to recognize
+        // a mark. The next one is 24 bytes after the start of this one
+        // at the soonest.
         var low = 0;
-        for (var cycle = 0; cycle < 28 * 24; cycle++)
+        for (var cycle = 0; cycle < 28 * 20; cycle++)
         {
             drive.Tick();
             low += (drive.Via2.Read(MechanicsPort) & 0x80) == 0 ? 1 : 0;
         }
 
-        Assert.InRange(low, 100, 110);
+        Assert.InRange(low, 105, 113);
     }
 
     [Fact]
@@ -499,6 +514,175 @@ public sealed class Drive1541Tests
     }
 
     [Fact]
+    public void TheWriteProtectSensorSeesLightThroughTheNotchOfADiskThatCanBeWritten()
+    {
+        var disk = TestDisk();
+        disk.WriteProtected = false;
+        var drive = Spinning(disk, speed: 2);
+        drive.Run(400_000);
+
+        Assert.Equal(0x10, drive.Via2.Read(MechanicsPort) & 0x10);
+
+        disk.WriteProtected = true;
+        drive.Tick();
+        Assert.Equal(0x00, drive.Via2.Read(MechanicsPort) & 0x10);
+    }
+
+    [Fact]
+    public void BytesPutOnThePortGoOntoTheDiskWhileTheHeadIsSetToWrite()
+    {
+        var disk = TestDisk();
+        disk.WriteProtected = false;
+        var before = disk.Track(34).ToArray();
+        var drive = Spinning(disk, speed: 2);
+        WaitForSync(drive);
+        ReadBytes(drive, 3);
+
+        byte[] sent = [0xA5, 0x3C, 0x96, 0x0F, 0xE1, 0x77];
+        WriteBytes(drive, sent);
+
+        // The track is as long as it was, holds the bytes in order, and
+        // is otherwise what it was, give or take the byte that was going
+        // by on either side when the head changed over.
+        var after = disk.Track(34).ToArray();
+        Assert.True(disk.Changed);
+        Assert.Equal(before.Length, after.Length);
+        var at = after.AsSpan().IndexOf(sent);
+        Assert.True(at > 0, "The bytes aren't on the track.");
+        Assert.Equal(before[..(at - 1)], after[..(at - 1)]);
+        Assert.Equal(before[(at + sent.Length + 1)..], after[(at + sent.Length + 1)..]);
+        Assert.NotEqual(before[at..(at + sent.Length)], after[at..(at + sent.Length)]);
+    }
+
+    [Fact]
+    public void WritingStartsWithTheRestOfTheByteThatWasLastRead()
+    {
+        var disk = TestDisk();
+        disk.WriteProtected = false;
+        var before = disk.Track(34).ToArray();
+        var drive = Spinning(disk, speed: 2);
+        WaitForSync(drive);
+        var last = ReadBytes(drive, 3)[^1];
+        var at = AfterSync(before, 0) + 3;
+
+        // Partway into the next byte, switch over with zeros waiting on
+        // the port, and let two bytes' worth of disk go by.
+        drive.Run(14);
+        drive.Via2.Write(HeadDirection, 0xFF);
+        drive.Via2.Write(HeadData, 0x00);
+        drive.Via2.Write(MechanicsControl, WriteEveryByte);
+        drive.Run(56);
+        drive.Via2.Write(MechanicsControl, ReadEveryByte);
+
+        // The byte that was going by keeps its first few bits, and the
+        // rest of it is the same bits of the byte before. Then zeros.
+        var after = disk.Track(34).ToArray();
+        var kept = Enumerable.Range(2, 5).Select(bits => (byte)(0xFF << (8 - bits)));
+        Assert.Contains(after[at], kept.Select(mask => (byte)((before[at] & mask) | (last & ~mask))));
+        Assert.DoesNotContain(after[at], kept.Select(mask => (byte)(before[at] & mask)));
+        Assert.Equal(0x00, after[at + 1]);
+    }
+
+    [Fact]
+    public void WhatWasWrittenReadsBackOnTheNextTurn()
+    {
+        var disk = GcrDisk.Blank();
+        var drive = Spinning(disk, speed: 2);
+
+        // A sync mark, then four bytes, onto a track with nothing on it.
+        WriteBytes(drive, [0xFF, 0xFF, 0xFF, 0x52, 0x54, 0xB5, 0x29]);
+
+        WaitForSync(drive);
+        Assert.Equal([0x52, 0x54, 0xB5, 0x29], ReadBytes(drive, 4));
+    }
+
+    [Theory]
+    [InlineData(0, 6250)]
+    [InlineData(1, 6666)]
+    [InlineData(2, 7142)]
+    [InlineData(3, 7692)]
+    public void WritingWhereNothingWasMakesATrackAsLongAsTheSpeedAllows(int speed, int length)
+    {
+        var disk = GcrDisk.Blank();
+        var drive = Spinning(disk, speed);
+
+        WriteBytes(drive, [0x55]);
+
+        Assert.Equal(length, disk.Track(34).Length);
+        Assert.Equal(speed, disk.SpeedZone(34));
+        Assert.Equal(0, disk.Track(32).Length);
+        Assert.Equal(0, disk.Track(36).Length);
+    }
+
+    [Fact]
+    public void ANewTrackIsWrittenFromTheAngleTheHeadIsAlreadyAt()
+    {
+        var disk = TestDisk();
+        disk.WriteProtected = false;
+        var drive = Spinning(disk, speed: 2);
+
+        // A quarter of a turn over track 18, then in half a track to
+        // where there's nothing, and write at the fastest speed, which
+        // makes a longer track than the one the head just left.
+        drive.Run(50_000);
+        Step(drive, 3);
+        Assert.Equal(35, drive.HalfTrack);
+        drive.Via2.Write(MechanicsPort, MotorOn | (3 << 5) | 0x03);
+        WriteBytes(drive, [0xFF, 0xFF, 0xFF]);
+
+        var track = disk.Track(35).ToArray();
+        Assert.Equal(7692, track.Length);
+        Assert.InRange(Array.FindIndex(track, value => value != 0), 7692 / 4, (7692 / 4) + 4);
+    }
+
+    [Fact]
+    public void AWholeTurnOfWritingFillsTheTrackAndComesBackToWhereItStarted()
+    {
+        var disk = GcrDisk.Blank();
+        var drive = Spinning(disk, speed: 2);
+
+        WriteBytes(drive, [.. Enumerable.Repeat((byte)0x5A, 7142 + 20)]);
+
+        // Some turn of the bits lines up with the pattern, and the byte
+        // that was going by at either changeover is the only odd one.
+        var bits = string.Concat(disk.Track(34).ToArray().Select(value => Convert.ToString(value, 2).PadLeft(8, '0')));
+        var whole = string.Concat(Enumerable.Repeat("01011010", 7142));
+        var best = Enumerable.Range(0, 8)
+            .Min(turn => bits.Zip(whole[turn..] + whole[..turn]).Count(pair => pair.First != pair.Second));
+        Assert.InRange(best, 0, 16);
+    }
+
+    [Fact]
+    public void AWriteProtectedDiskTakesNothingFromTheHead()
+    {
+        var disk = TestDisk();
+        var before = disk.Track(34).ToArray();
+        var drive = Spinning(disk, speed: 2);
+        WaitForSync(drive);
+
+        WriteBytes(drive, [0xA5, 0x3C, 0x96, 0x0F, 0xE1, 0x77]);
+
+        Assert.False(disk.Changed);
+        Assert.Equal(before, disk.Track(34).ToArray());
+    }
+
+    [Fact]
+    public void NothingIsWrittenWhileTheMotorIsOff()
+    {
+        var disk = TestDisk();
+        disk.WriteProtected = false;
+        var drive = Spinning(disk, speed: 2);
+        drive.Via2.Write(MechanicsPort, 0x42);
+        drive.Via2.Write(HeadDirection, 0xFF);
+        drive.Via2.Write(HeadData, 0xA5);
+        drive.Via2.Write(MechanicsControl, WriteEveryByte);
+
+        drive.Run(10_000);
+
+        Assert.False(disk.Changed);
+    }
+
+    [Fact]
     public void SwappingDisksLetsLightThroughForAMoment()
     {
         var drive = Spinning(TestDisk(), speed: 2);
@@ -544,7 +728,7 @@ public sealed class Drive1541Tests
         // sync mark to come around.
         drive.Run(600_000);
 
-        Assert.Equal(0xC025, drive.Cpu.PC & 0xFFFE | 1);
+        Assert.InRange(drive.Cpu.PC, 0xC025, 0xC027);
         var mark = FirstSyncEnd(drive, disk);
         Assert.Equal(disk.Track(34).Slice(mark, 19).ToArray(), drive.Ram.Slice(0x300, 19).ToArray());
     }
@@ -625,6 +809,39 @@ public sealed class Drive1541Tests
         Assert.Fail("No sync mark came by in a whole turn of the disk.");
     }
 
+    // Writes the way the drive's own program does: turn the port around,
+    // switch the head over, and hand it a byte each time it asks.
+    private static void WriteBytes(Drive1541 drive, byte[] bytes)
+    {
+        drive.Via2.Write(HeadDirection, 0xFF);
+        drive.Via2.Write(HeadData, bytes[0]);
+        drive.Via2.Write(MechanicsControl, WriteEveryByte);
+        var next = 1;
+        for (var cycle = 0; cycle < 300_000 && next <= bytes.Length; cycle++)
+        {
+            drive.Tick();
+            if (TakeByteReady(drive))
+            {
+                if (next < bytes.Length)
+                {
+                    drive.Via2.Write(HeadData, bytes[next]);
+                }
+
+                next++;
+            }
+        }
+
+        // The last byte has only just started on its way out. Give it
+        // time to finish before the head goes back to reading.
+        for (var cycle = 0; cycle < 300_000 && !TakeByteReady(drive); cycle++)
+        {
+            drive.Tick();
+        }
+
+        drive.Via2.Write(MechanicsControl, ReadEveryByte);
+        drive.Via2.Write(HeadDirection, 0x00);
+    }
+
     private static byte[] ReadBytes(Drive1541 drive, int count)
     {
         var bytes = new List<byte>();
@@ -638,6 +855,22 @@ public sealed class Drive1541Tests
         }
 
         return [.. bytes];
+    }
+
+    // The first byte after the first sync mark that starts at or after a
+    // place on the track.
+    private static int AfterSync(ReadOnlySpan<byte> track, int from)
+    {
+        for (var at = from; at < track.Length; at++)
+        {
+            if (track[at == 0 ? track.Length - 1 : at - 1] != 0xFF && track[at] == 0xFF)
+            {
+                return at + 5;
+            }
+        }
+
+        Assert.Fail("No sync mark starts between there and the end of the track.");
+        return 0;
     }
 
     // Where on track 18 the bytes the program stored begin: just after

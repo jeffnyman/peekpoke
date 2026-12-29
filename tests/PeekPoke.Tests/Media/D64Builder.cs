@@ -93,9 +93,9 @@ internal sealed class D64Builder
             entry[31] = (byte)(blocks >> 8);
         }
 
-        // Sector 18/0: the name, the ID, and how many sectors are free on
-        // each track. The bitmaps that go with the counts are left empty,
-        // since nothing here reads them.
+        // Sector 18/0: the name, the ID, and for each track how many
+        // sectors are free and a map of which ones, a bit apiece, set for
+        // free. Everything used sits at the front of its track.
         var header = image.AsSpan(Offset(18, 0), SectorSize);
         header[0] = 18;
         header[1] = 1;
@@ -103,7 +103,12 @@ internal sealed class D64Builder
         for (var track = 1; track <= 35; track++)
         {
             var inUse = track == 18 ? 1 + directorySectors : used[track];
-            header[4 * track] = (byte)(TrackStart[track + 1] - TrackStart[track] - inUse);
+            var sectors = TrackStart[track + 1] - TrackStart[track];
+            header[4 * track] = (byte)(sectors - inUse);
+            for (var sector = inUse; sector < sectors; sector++)
+            {
+                header[(4 * track) + 1 + (sector >> 3)] |= (byte)(1 << (sector & 7));
+            }
         }
 
         WritePadded(header.Slice(0x90, 16), _name);
