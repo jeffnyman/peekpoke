@@ -2,7 +2,7 @@
 
 PeekPoke is a Commodore 64 emulator written in C#, with the Commodore 128 on the list for later. The plan is to ship the core as a NuGet package, so you can drop a C64 into your own .NET project and drive it however you like.
 
-Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. There's a small desktop app in the repo that puts all of that in a window. There are two joystick ports as well, the sound chip makes sound, filter and all, and the expansion port takes cartridges. There's no true disk drive.
+Fair warning: this is early days. The CPU is done and well tested, and the machine boots the original ROMs all the way to the `READY.` prompt. The video chip draws that screen into a frame buffer, along with every graphics mode and all eight sprites, the cursor blinks, and there's a keyboard, so you can type in a BASIC program and run it, or hand the machine a `.prg` file or a `.d64` disk image and `LOAD` from it. There's a small desktop app in the repo that puts all of that in a window. There are two joystick ports as well, the sound chip makes sound, filter and all, and the expansion port takes cartridges. And there's a true 1541 disk drive, if you have its ROM: a second little computer running Commodore's own drive software, slow loading and all. It reads disks but doesn't write to them yet.
 
 ## What I'm going for
 
@@ -61,12 +61,14 @@ dotnet run --project hosts/PeekPoke.Desktop
 
 It needs the ROMs. It looks for them in a `roms/` directory (in the working directory, next to the app, or anywhere above it, so the top of this repo works), or wherever the `PEEKPOKE_ROMS` environment variable points, or wherever you tell it with `--roms`. If it can't find them, it says so and tells you where it looked.
 
-To run something, open a `.prg` or `.d64` from the File menu, drop one on the window, or name one on the command line. That puts it in the drive. Loading it is up to you, the way it always was:
+To run something, open a `.prg`, `.d64`, or `.g64` from the File menu, drop one on the window, or name one on the command line. That puts it in the drive. Loading it is up to you, the way it always was:
 
 ```
 LOAD"*",8
 RUN
 ```
+
+That loads at once, because by default there's no drive involved at all: the app catches the C64 asking for a file and hands it over. That's what you want nearly all the time. But some software talks to the drive directly (fast loaders, copy protection), and for that there's the real thing. Pick **True 1541** from the Drive menu and the app plugs in a whole emulated drive, which loads at the speed a 1541 really did, which is to say you can go make coffee. A little light at the bottom of the window shows what the drive's own light is doing and which track the head is over. The true drive needs the 1541's ROM image (16K, named `dos1541` or one of its usual longer names) in with the other ROMs; without it that menu item is grayed out. A `.g64` image, which is a copy of the disk's raw bit stream, only works in the true drive, so opening one switches it on. The true drive doesn't write yet, so saving to disk doesn't work.
 
 A `.crt` cartridge image opens the same three ways, and that one does start by itself: the machine resets with the cartridge plugged in, as if you'd pushed it in with the power off. Unplug it again from the Machine menu. Plain 8K and 16K cartridges work, and so do the common designs that switch between banks of ROM (Ocean, Magic Desk, the C64 Game System, Dinamic, and Simons' BASIC). Freezer cartridges and ones with memory you can write to don't yet, and the app will tell you if you hand it one of those.
 

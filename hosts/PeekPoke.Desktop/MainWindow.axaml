@@ -18,6 +18,10 @@
         <MenuItem Header="_Reset" Click="OnResetClicked" />
         <MenuItem Header="_Unplug cartridge" Click="OnUnplugClicked" />
       </MenuItem>
+      <MenuItem Header="_Drive">
+        <MenuItem x:Name="DriveQuick" Header="_Quick loading" ToggleType="Radio" IsChecked="True" Click="OnDriveChanged" />
+        <MenuItem x:Name="DriveTrue" Header="_True 1541 (slow, like the real thing)" ToggleType="Radio" Click="OnDriveChanged" />
+      </MenuItem>
       <MenuItem Header="_Sound">
         <MenuItem x:Name="Mute" Header="_Mute" ToggleType="CheckBox" Click="OnMuteChanged" />
       </MenuItem>
@@ -34,12 +38,18 @@
         <MenuItem x:Name="ArrowKeysSteer" Header="_Arrow keys steer" ToggleType="CheckBox" Click="OnArrowKeysSteerChanged" />
       </MenuItem>
     </Menu>
-    <TextBlock x:Name="Status"
-               DockPanel.Dock="Bottom"
-               Margin="8,4"
-               FontSize="12"
-               Opacity="0.75"
-               TextTrimming="CharacterEllipsis" />
+    <DockPanel DockPanel.Dock="Bottom">
+      <TextBlock x:Name="DriveLight"
+                 DockPanel.Dock="Right"
+                 IsVisible="False"
+                 Margin="8,4"
+                 FontSize="12" />
+      <TextBlock x:Name="Status"
+                 Margin="8,4"
+                 FontSize="12"
+                 Opacity="0.75"
+                 TextTrimming="CharacterEllipsis" />
+    </DockPanel>
     <Panel>
       <Image x:Name="Picture"
              Stretch="Uniform"
