@@ -17,6 +17,7 @@ public sealed class Drive1541Tests
     private const ushort HeadData = 0x1C01;
     private const ushort MechanicsDirection = 0x1C02;
     private const ushort MechanicsControl = 0x1C0C;
+    private const ushort MechanicsFlags = 0x1C0D;
 
     // The first VIA's.
     private const ushort BusPort = 0x1800;
@@ -341,6 +342,58 @@ public sealed class Drive1541Tests
         WaitForSync(drive);
 
         Assert.Equal(disk.Track(32).Slice((11 * 366) + 5, 10).ToArray(), ReadBytes(drive, 10));
+    }
+
+    [Fact]
+    public void TheDiskKeepsTurningWhileTheHeadIsOverAHalfTrackWithNothingOnIt()
+    {
+        var disk = TestDisk();
+        var moved = Spinning(disk, speed: 2);
+        var stayed = Spinning(disk, speed: 2);
+
+        // One head goes and sits between tracks for about three sectors'
+        // worth of turning and then comes back. The other never leaves.
+        // They should come back to the same place on the track.
+        Step(moved, 3);
+        Assert.Equal(35, moved.HalfTrack);
+        moved.Run(30_000);
+        Step(moved, 2);
+        Assert.Equal(34, moved.HalfTrack);
+        stayed.Run(30_002);
+
+        WaitForSync(moved);
+        WaitForSync(stayed);
+        Assert.Equal(ReadBytes(stayed, 10), ReadBytes(moved, 10));
+    }
+
+    [Fact]
+    public void AByteSetsTheOverflowFlagOneCycleAfterItArrives()
+    {
+        var drive = Spinning(TestDisk(), speed: 2);
+        WaitForSync(drive);
+        drive.Via2.Read(HeadData);
+
+        // The chip latches a byte the moment it's whole, which raises its
+        // CA1 flag. The CPU's flag follows on the next cycle.
+        var seen = 0;
+        for (var cycle = 0; cycle < 2000 && seen < 20; cycle++)
+        {
+            drive.Tick();
+            if ((drive.Via2.Read(MechanicsFlags) & 0x02) == 0)
+            {
+                continue;
+            }
+
+            Assert.Equal(0x00, drive.Cpu.P & 0x40);
+            drive.Tick();
+            Assert.Equal(0x40, drive.Cpu.P & 0x40);
+
+            drive.Via2.Read(HeadData);
+            drive.Cpu.P &= 0xBF;
+            seen++;
+        }
+
+        Assert.Equal(20, seen);
     }
 
     [Fact]

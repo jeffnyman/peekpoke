@@ -45,9 +45,62 @@ public sealed class Commodore64DriveTests
         Assert.Equal(line, c64.Memory.Read(SerialPort) & line);
 
         drive.Via1.Write(0x1800, pulled);
-        c64.Tick();
+        c64.Run(2);
 
         Assert.Equal(0x00, c64.Memory.Read(SerialPort) & line);
+    }
+
+    // The two tests below work the timing out for themselves, in
+    // millionths of a machine cycle. The machine's cycles end on the
+    // whole millions. The drive's clock is faster, a flat megahertz to
+    // the machine's 985,248 Hz, so its cycles end every 985,248. A change
+    // made at one end takes 450,000 to show at the other, and each side
+    // only looks at the end of a cycle of its own.
+    private const long MachineCycle = 1_000_000;
+    private const long DriveCycle = 985_248;
+    private const long Crossing = 450_000;
+
+    [Fact]
+    public void AChangeTheMachineMakesReachesTheDriveALittleUnderHalfACycleLater()
+    {
+        for (var written = 2; written < 160; written++)
+        {
+            var (c64, drive) = Connected();
+            c64.Run(written);
+            c64.Memory.Write(SerialPort, 0x10);
+
+            // The first of the drive's cycles to end late enough, and
+            // the machine cycle that one ends in.
+            var hears = ((written * MachineCycle) + Crossing + DriveCycle - 1) / DriveCycle;
+            var during = ((hears * DriveCycle) + MachineCycle - 1) / MachineCycle;
+
+            c64.Run(during - written - 1);
+            Assert.True((drive.Via1.Read(0x1800) & 0x04) == 0, $"Written after cycle {written}, the drive saw it too soon.");
+            c64.Tick();
+            Assert.True((drive.Via1.Read(0x1800) & 0x04) != 0, $"Written after cycle {written}, the drive saw it too late.");
+        }
+    }
+
+    [Fact]
+    public void AChangeTheDriveMakesReachesTheMachineALittleUnderHalfACycleLater()
+    {
+        for (var written = 2; written < 160; written++)
+        {
+            var (c64, drive) = Connected();
+            c64.Run(written);
+            drive.Via1.Write(0x1800, 0x08);
+
+            // The change counts from the end of the drive's next cycle,
+            // and the machine sees it at the end of the first of its own
+            // cycles after it has crossed.
+            var made = ((written * MachineCycle) / DriveCycle) + 1;
+            var seen = ((made * DriveCycle) + Crossing + MachineCycle - 1) / MachineCycle;
+
+            c64.Run(seen - written - 1);
+            Assert.True((c64.Memory.Read(SerialPort) & 0x40) != 0, $"Written after cycle {written}, the machine saw it too soon.");
+            c64.Tick();
+            Assert.True((c64.Memory.Read(SerialPort) & 0x40) == 0, $"Written after cycle {written}, the machine saw it too late.");
+        }
     }
 
     [Fact]
@@ -55,8 +108,9 @@ public sealed class Commodore64DriveTests
     {
         var (c64, _) = Connected();
 
+        // There and back again takes a cycle or two.
         c64.Memory.Write(SerialPort, 0x08);
-        c64.Tick();
+        c64.Run(3);
 
         Assert.Equal(0x00, c64.Memory.Read(SerialPort) & 0x80);
     }
