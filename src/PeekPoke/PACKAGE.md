@@ -59,6 +59,9 @@ using PeekPoke.Peripherals;
 // A disk image in the drive. LOAD"*",8 takes it from there.
 c64.FileSource = D64Image.Parse(File.ReadAllBytes("disk.d64"));
 
+// A .t64, which is a few programs kept in one file. Usually one.
+c64.FileSource = T64Image.Parse(File.ReadAllBytes("game.t64"));
+
 // Or one program on its own.
 c64.FileSource = new SingleFileSource(PrgFile.Parse(File.ReadAllBytes("game.prg")));
 
@@ -100,7 +103,7 @@ A `.g64` goes back out with `ToG64()`, which keeps the disk's raw bit stream as 
 
 ## What's in it, and what isn't
 
-In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg` and `.d64` loading, `.crt` cartridges of the common kinds, and a true 1541 disk drive that reads and writes `.d64` and `.g64` disks.
+In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg`, `.t64` and `.d64` loading, `.crt` cartridges of the common kinds, and a true 1541 disk drive that reads and writes `.d64` and `.g64` disks.
 
 Not yet: tape, NTSC, and the Commodore 128.
 
