@@ -21,6 +21,10 @@
       <MenuItem Header="_Drive">
         <MenuItem x:Name="DriveQuick" Header="_Quick loading" ToggleType="Radio" IsChecked="True" Click="OnDriveChanged" />
         <MenuItem x:Name="DriveTrue" Header="_True 1541 (slow, like the real thing)" ToggleType="Radio" Click="OnDriveChanged" />
+        <Separator />
+        <MenuItem x:Name="DiskProtected" Header="_Write-protect the disk" ToggleType="CheckBox" Click="OnWriteProtectChanged" />
+        <MenuItem x:Name="DiskSaveAs" Header="_Save disk as..." Click="OnSaveDiskClicked" />
+        <MenuItem x:Name="DiskNew" Header="_New blank disk" Click="OnNewDiskClicked" />
       </MenuItem>
       <MenuItem Header="_Sound">
         <MenuItem x:Name="Mute" Header="_Mute" ToggleType="CheckBox" Click="OnMuteChanged" />

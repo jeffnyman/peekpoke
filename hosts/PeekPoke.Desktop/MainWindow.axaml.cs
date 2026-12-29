@@ -53,6 +53,8 @@ public partial class MainWindow : Window
     private readonly HeldKeys _keys = new();
     private readonly DriveBay? _bay;
     private int _lightShows = -1;
+    private string? _diskName;
+    private bool _changesShown;
     private readonly SdlAudioOutput? _speakers;
     private readonly Sound? _sound;
     private readonly SdlControllers? _controllers;
@@ -82,6 +84,9 @@ public partial class MainWindow : Window
         _c64 = new Commodore64(roms);
         _bay = new DriveBay(_c64, RomFinder.FindDrive(options.RomDirectory));
         DriveTrue.IsEnabled = _bay.HasTrueDrive;
+        DiskProtected.IsEnabled = _bay.HasTrueDrive;
+        DiskSaveAs.IsEnabled = _bay.HasTrueDrive;
+        DiskNew.IsEnabled = _bay.HasTrueDrive;
         Picture.Source = _bitmap;
         Status.Text = "Nothing in the drive. Open a .prg, a .d64, or a .crt cartridge, or drop one on the window.";
 
@@ -240,6 +245,106 @@ public partial class MainWindow : Window
         _lightShows = -1;
     }
 
+    private void OnWriteProtectChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_bay is null)
+        {
+            return;
+        }
+
+        _bay.WriteProtected = !_bay.WriteProtected;
+        DiskProtected.IsChecked = _bay.WriteProtected;
+        Status.Text = _bay.WriteProtected
+            ? "Disks are write-protected. The true 1541 will refuse to save to them."
+            : "Disks can be written to. Nothing reaches a file until you pick Save disk as from the Drive menu.";
+    }
+
+    private void OnNewDiskClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_bay is null)
+        {
+            return;
+        }
+
+        try
+        {
+            _bay.InsertBlank();
+        }
+        catch (NotSupportedException error)
+        {
+            Status.Text = error.Message;
+            return;
+        }
+
+        _diskName = "new disk";
+        _changesShown = false;
+        ShowDrive();
+        Title = "PeekPoke - new disk";
+        Status.Text = "A blank disk is in the drive. Format it with OPEN15,8,15,\"N:NAME,ID\":CLOSE15, which takes a minute and a half.";
+    }
+
+    private async void OnSaveDiskClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_bay is null || !_bay.HasDisk)
+        {
+            Status.Text = "There's no disk in the drive to save.";
+            return;
+        }
+
+        var extension = _bay.DiskExtension;
+        var picked = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save the disk in the drive",
+            SuggestedFileName = Path.ChangeExtension(_diskName ?? "disk", extension),
+            DefaultExtension = extension.TrimStart('.'),
+            ShowOverwritePrompt = true,
+            FileTypeChoices =
+            [
+                new FilePickerFileType("Disk image") { Patterns = ["*" + extension] },
+                new FilePickerFileType("Raw disk image") { Patterns = ["*.g64"] },
+            ],
+        });
+
+        if (picked?.TryGetLocalPath() is not { } path)
+        {
+            return;
+        }
+
+        var name = Path.GetFileName(path);
+        try
+        {
+            File.WriteAllBytes(path, _bay.DiskBytes(Path.GetExtension(path)));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Status.Text = $"Couldn't save {name}. {error.Message}";
+            return;
+        }
+
+        _bay.MarkSaved();
+        _diskName = name;
+        _changesShown = false;
+        Title = $"PeekPoke - {name}";
+        Status.Text = $"Saved the disk as {name}.";
+    }
+
+    // Says so, once, when the drive first writes to the disk, since
+    // what it wrote is only in memory until it's saved.
+    private void ShowDiskChanges()
+    {
+        if (_bay!.HasChanges == _changesShown)
+        {
+            return;
+        }
+
+        _changesShown = _bay.HasChanges;
+        if (_changesShown)
+        {
+            Title = $"PeekPoke - {_diskName ?? "disk"} (changed)";
+            Status.Text = "The drive wrote to the disk. To keep the changes, pick Save disk as from the Drive menu.";
+        }
+    }
+
     // The light on the front of the drive and the track the head is
     // over, which is all a 1541 ever tells anyone about what it's up to.
     private void ShowDriveLight()
@@ -308,6 +413,7 @@ public partial class MainWindow : Window
         {
             ShowFrame();
             ShowDriveLight();
+            ShowDiskChanges();
         }
 
         RequestAnimationFrame(OnAnimationFrame);
@@ -407,6 +513,8 @@ public partial class MainWindow : Window
         }
 
         _bay!.Eject();
+        _diskName = null;
+        _changesShown = false;
         Title = "PeekPoke";
         Status.Text = "Nothing in the drive.";
     }
@@ -450,6 +558,8 @@ public partial class MainWindow : Window
             return;
         }
 
+        _diskName = _bay.HasDisk ? name : null;
+        _changesShown = false;
         ShowDrive();
         Title = $"PeekPoke - {name}";
         Status.Text = _keys.Symbolic
