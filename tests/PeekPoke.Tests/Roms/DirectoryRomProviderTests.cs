@@ -17,6 +17,8 @@ public sealed class DirectoryRomProviderTests : IDisposable
     [InlineData(RomKind.C64Kernal, "kernal.901227-03.bin")]
     [InlineData(RomKind.C64Character, "chargen")]
     [InlineData(RomKind.C64Character, "characters.901225-01.bin")]
+    [InlineData(RomKind.Drive1541, "dos1541")]
+    [InlineData(RomKind.Drive1541, "dos1541-325302-01+901229-05.bin")]
     public void FindsARomUnderAnyOfItsUsualNames(RomKind kind, string fileName)
     {
         byte[] contents = [0x01, 0x02, 0x03];
