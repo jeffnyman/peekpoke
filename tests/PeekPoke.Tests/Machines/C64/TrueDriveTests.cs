@@ -245,6 +245,17 @@ public sealed class TrueDriveTests
 
         Assert.Null(disk.ReadSector(36, 0));
 
+        // Each track starts partway around from the one before. A disk
+        // made from an image copies that, so the two should agree.
+        var made = GcrDisk.FromD64(D64Image.Parse(disk.ToD64()));
+        var first = TrackLayout.AngleOfSector(disk, 1, 0);
+        for (var track = 2; track <= 35; track++)
+        {
+            var formatted = (TrackLayout.AngleOfSector(disk, track, 0) - first + 1) % 1;
+            var off = Math.Abs(formatted - TrackLayout.AngleOfSector(made, track, 0));
+            Assert.True(Math.Min(off, 1 - off) < 0.003, $"Track {track} is {off:F4} of a turn from where an image puts it.");
+        }
+
         Typist.Type(c64, "LOAD\"$\",8\n");
         RunUntil(c64, () => LastPromptRow(c64) > 12);
         Typist.Type(c64, "LIST\n");

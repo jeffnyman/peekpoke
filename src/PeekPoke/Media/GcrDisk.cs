@@ -47,6 +47,7 @@ public sealed class GcrDisk
     private const byte GapByte = 0x55;
     private const byte HeaderMark = 0x08;
     private const byte DataMark = 0x07;
+    private const int TurnParts = 10_000;
 
     // A sync mark is a run of 1 bits longer than anything the recording
     // code can produce, which tops out at eight.
@@ -116,7 +117,11 @@ public sealed class GcrDisk
     /// <remarks>
     /// Every sector gets a sync mark, its header, a short gap, another
     /// sync mark, and its data, with the room left over on the track
-    /// shared out evenly between sectors. Checksums are all correct and
+    /// shared out evenly between sectors. Track 1 starts with sector 0,
+    /// and each track after it starts partway around from the one
+    /// before, the way they end up when a drive formats them one after
+    /// another without waiting for the disk to come back around.
+    /// Checksums are all correct and
     /// every header carries the ID from the disk's directory, so an image
     /// that recorded read errors comes out without them.
     /// </remarks>
@@ -128,6 +133,7 @@ public sealed class GcrDisk
         var id = image.Id;
         Span<byte> header = stackalloc byte[8];
         Span<byte> block = stackalloc byte[260];
+        var turn = 0;
 
         for (var track = 1; track <= image.Tracks; track++)
         {
@@ -171,11 +177,35 @@ public sealed class GcrDisk
                 at += DataLength + gap;
             }
 
-            disk._tracks[(track - 1) * 2] = bytes;
+            // Turn the track so sector 0 starts where formatting would
+            // have left it.
+            var turned = new byte[bytes.Length];
+            var start = (int)((long)turn * bytes.Length / TurnParts);
+            bytes.AsSpan(0, bytes.Length - start).CopyTo(turned.AsSpan(start));
+            bytes.AsSpan(bytes.Length - start).CopyTo(turned);
+            disk._tracks[(track - 1) * 2] = turned;
+            turn = (turn + TurnToNextTrack(track)) % TurnParts;
         }
 
         return disk;
     }
+
+    // How far around the disk, in ten-thousandths of a turn, sector 0 of
+    // the next track starts after sector 0 of this one. The drive formats
+    // a track, checks it, steps in, and starts the next wherever the disk
+    // has got to by then, which depends on how long the track it just
+    // did took. These were measured by having a 1541's own program format
+    // a blank disk turning at exactly 300 rpm.
+    private static int TurnToNextTrack(int track) => track switch
+    {
+        < 17 => 6869,
+        17 => 7931,
+        < 24 => 8883,
+        24 => 2302,
+        < 30 => 925,
+        30 => 8776,
+        _ => 2962,
+    };
 
     /// <summary>Reads a disk from the raw bytes of a <c>.g64</c>.</summary>
     /// <param name="bytes">The whole file.</param>

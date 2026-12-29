@@ -51,15 +51,15 @@ public sealed class GcrDiskTests
     }
 
     [Fact]
-    public void ATrackStartsWithASyncMarkAndTheHeaderOfSectorZero()
+    public void TheFirstTrackStartsWithASyncMarkAndTheHeaderOfSectorZero()
     {
         var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Named("X", "AB").Build()));
 
-        var track = disk.Track(34);
+        var track = disk.Track(0);
 
-        // Track 18, sector 0, ID "AB". The checksum is the four of them
+        // Track 1, sector 0, ID "AB". The checksum is the four of them
         // exclusive-ored together.
-        byte[] header = [0x08, 0 ^ 18 ^ 0x42 ^ 0x41, 0, 18, 0x42, 0x41, 0x0F, 0x0F];
+        byte[] header = [0x08, 0 ^ 1 ^ 0x42 ^ 0x41, 0, 1, 0x42, 0x41, 0x0F, 0x0F];
         Assert.Equal([0xFF, 0xFF, 0xFF, 0xFF, 0xFF], track[..5].ToArray());
         Assert.Equal(Record(header), track.Slice(5, 10).ToArray());
         Assert.Equal(Enumerable.Repeat((byte)0x55, 9), track.Slice(15, 9).ToArray());
@@ -318,6 +318,56 @@ public sealed class GcrDiskTests
 
     // A disk where every sector is different from every other, so one
     // read in the wrong place shows up.
+    // Where sector 0 starts on each track of a disk the drive's own
+    // program formatted, in ten-thousandths of a turn. Measured once from
+    // a format run with the original ROM, and written down here.
+    private static readonly int[] FormattedStarts =
+    [
+        2921, 9790, 6659, 3528, 397, 7266, 4134, 1003, 7872, 4741, 1610, 8479, 5348, 2217, 9085, 5954, 2823,
+        754, 9638, 8521, 7406, 6290, 5173, 4057,
+        6359, 7284, 8207, 9132, 55, 980,
+        9756, 2717, 5679, 8642, 1605,
+    ];
+
+    [Fact]
+    public void EachTrackStartsPartwayAroundFromTheLastTheWayFormattingLeavesThem()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Build()));
+
+        Assert.Equal(0, TrackLayout.StartOfSector(disk, 1, 0));
+        for (var track = 2; track <= 35; track++)
+        {
+            var expected = (FormattedStarts[track - 1] - FormattedStarts[0] + 10_000) % 10_000 / 10_000.0;
+            var off = Math.Abs(TrackLayout.AngleOfSector(disk, track, 0) - expected);
+            Assert.True(Math.Min(off, 1 - off) < 0.003, $"Track {track} starts {off:F4} of a turn from where it should.");
+        }
+    }
+
+    [Fact]
+    public void TracksPastTheUsual35KeepSteppingAroundTheSameWay()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(new byte[802 * 256]));
+
+        for (var track = 36; track <= 42; track++)
+        {
+            var step = TrackLayout.AngleOfSector(disk, track, 0) - TrackLayout.AngleOfSector(disk, track - 1, 0);
+            Assert.InRange(((step % 1) + 1) % 1, 0.2955, 0.2969);
+        }
+    }
+
+    [Fact]
+    public void SectorsFollowOneAnotherInOrderWhereverTheTrackStarts()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Build()));
+
+        // Track 18: 19 sectors of 354 bytes leave 416 over, 21 for each.
+        var first = TrackLayout.StartOfSector(disk, 18, 0);
+        for (var sector = 1; sector < 19; sector++)
+        {
+            Assert.Equal((first + (sector * 375 * 8)) % (7142 * 8), TrackLayout.StartOfSector(disk, 18, sector));
+        }
+    }
+
     [Fact]
     public void ADiskMadeFromAnImageStartsOutProtectedAndUnchanged()
     {
