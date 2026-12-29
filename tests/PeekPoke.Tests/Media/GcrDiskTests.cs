@@ -136,6 +136,20 @@ public sealed class GcrDiskTests
     }
 
     [Fact]
+    public void AFortyTwoTrackImageFillsTracksOutTo42()
+    {
+        var bytes = new byte[205_312];
+        new D64Builder().Build().CopyTo(bytes, 0);
+        bytes[^1] = 0xEE;
+
+        var disk = GcrDisk.FromD64(D64Image.Parse(bytes));
+
+        Assert.Equal(42, D64Image.Parse(bytes).Tracks);
+        Assert.Equal(6250, disk.Track(82).Length);
+        Assert.Equal(0xEE, disk.ReadSector(42, 16)![255]);
+    }
+
+    [Fact]
     public void ASectorThatIsNotOnTheTrackIsNotFound()
     {
         var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Build()));

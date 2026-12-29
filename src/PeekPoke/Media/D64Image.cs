@@ -18,8 +18,9 @@ namespace PeekPoke.Media;
 /// a program that talks to the drive itself needs the real thing.
 /// </para>
 /// <para>
-/// Images of disks formatted out to 40 tracks are accepted, as are ones
-/// with a table of read errors on the end. The error table is ignored.
+/// Images of disks formatted out to 40 or 42 tracks are accepted, as are
+/// ones with a table of read errors on the end. The error table is
+/// ignored.
 /// </para>
 /// </remarks>
 public sealed class D64Image : IFileSource
@@ -28,7 +29,11 @@ public sealed class D64Image : IFileSource
     private const int DataPerSector = SectorSize - 2;
     private const int DirectoryTrack = 18;
     private const int StandardTracks = 35;
-    private const int ExtendedTracks = 40;
+
+    // The head can be pushed a little past where a disk is meant to end,
+    // and some disks were formatted that far: to 40 tracks, or to 42,
+    // which is as far as most drives will go.
+    private static readonly int[] TrackCounts = [StandardTracks, 40, 42];
     private const int EntrySize = 32;
     private const int NameLength = 16;
     private const byte Padding = 0xA0;
@@ -74,7 +79,7 @@ public sealed class D64Image : IFileSource
         }
     }
 
-    /// <summary>How many tracks the image holds: 35, or 40 for an extended one.</summary>
+    /// <summary>How many tracks the image holds: 35, or 40 or 42 for an extended one.</summary>
     public int Tracks => _tracks;
 
     /// <summary>
@@ -91,28 +96,20 @@ public sealed class D64Image : IFileSource
     /// </exception>
     public static D64Image Parse(ReadOnlySpan<byte> bytes)
     {
-        var standard = SectorsBefore(StandardTracks + 1);
-        var extended = SectorsBefore(ExtendedTracks + 1);
-
         // An image may have one extra byte per sector on the end, recording
         // any errors the drive hit while the disk was being copied.
-        int tracks;
-        if (bytes.Length == standard * SectorSize || bytes.Length == standard * (SectorSize + 1))
+        foreach (var tracks in TrackCounts)
         {
-            tracks = StandardTracks;
-        }
-        else if (bytes.Length == extended * SectorSize || bytes.Length == extended * (SectorSize + 1))
-        {
-            tracks = ExtendedTracks;
-        }
-        else
-        {
-            throw new ArgumentException(
-                $"A .d64 image is 174,848 bytes, or a little more with extras. This is {bytes.Length:N0}.",
-                nameof(bytes));
+            var sectors = SectorsBefore(tracks + 1);
+            if (bytes.Length == sectors * SectorSize || bytes.Length == sectors * (SectorSize + 1))
+            {
+                return new D64Image(bytes.ToArray(), tracks);
+            }
         }
 
-        return new D64Image(bytes.ToArray(), tracks);
+        throw new ArgumentException(
+            $"A .d64 image is 174,848 bytes, or a little more with extras. This is {bytes.Length:N0}.",
+            nameof(bytes));
     }
 
     /// <summary>How many sectors a track holds. The outer tracks are longer, so they hold more.</summary>
