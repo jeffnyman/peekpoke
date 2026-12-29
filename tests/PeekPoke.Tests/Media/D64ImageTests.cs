@@ -11,6 +11,8 @@ public sealed class D64ImageTests
     [InlineData(175_531)]
     [InlineData(196_608)]
     [InlineData(197_376)]
+    [InlineData(205_312)]
+    [InlineData(206_114)]
     public void AcceptsTheSizesADiskImageCanBe(int size)
     {
         var bytes = new byte[size];

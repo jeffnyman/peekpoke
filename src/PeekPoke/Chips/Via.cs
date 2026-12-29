@@ -14,8 +14,10 @@ namespace PeekPoke.Chips;
 /// </para>
 /// <para>
 /// Sixteen registers, repeated every sixteen addresses. This follows the
-/// datasheet. Still missing: the shift register (its data register just
-/// holds what was written, and its interrupt never fires).
+/// datasheet, and where the datasheet is silent, what the chips in real
+/// drives have been measured doing. Still missing: the shift register.
+/// Its data register just holds what was written and its interrupt never
+/// fires, though timer 2 does keep time for it the way it should.
 /// </para>
 /// </remarks>
 public sealed class Via
@@ -71,6 +73,7 @@ public sealed class Via
     private byte _timer2LatchLow = 0xFF;
     private bool _timer2Holds;
     private bool _timer2Armed;
+    private bool _timer2CountedPulses;
     private bool _pb6Was = true;
 
     private bool _ca1 = true;
@@ -269,6 +272,9 @@ public sealed class Via
 
     private bool Timer2CountsPulses => (_auxiliary & 0x20) != 0;
 
+    // Three of the shift register's settings take their pace from timer 2.
+    private bool Timer2PacesShifter => ((_auxiliary >> 2) & 0b111) is 0b001 or 0b100 or 0b101;
+
     /// <summary>
     /// Pulls the chip's reset pin: both ports become inputs, all four
     /// control lines become inputs, and all interrupts are switched off.
@@ -289,6 +295,7 @@ public sealed class Via
         _timer1Pin = true;
         _timer2Holds = false;
         _timer2Armed = false;
+        _timer2CountedPulses = false;
         _ca2Out = true;
         _cb2Out = true;
         _ca2PulseLeft = 0;
@@ -394,7 +401,7 @@ public sealed class Via
                 _timer1Loads = true;
                 _timer1Armed = true;
                 _interruptFlags &= unchecked((byte)~Timer1Interrupt);
-                if (!Timer1FreeRuns)
+                if (Timer1DrivesPin)
                 {
                     _timer1Pin = false;
                 }
@@ -418,7 +425,16 @@ public sealed class Via
                 break;
 
             case 0x0A: _shift = value; break;
-            case 0x0B: _auxiliary = value; break;
+            case 0x0B:
+                _auxiliary = value;
+                if (!Timer1DrivesPin)
+                {
+                    // With the timer's output switched off its pin
+                    // goes back to resting high.
+                    _timer1Pin = true;
+                }
+
+                break;
             case 0x0C: WritePeripheralControl(value); break;
 
             case 0x0D:
@@ -534,8 +550,13 @@ public sealed class Via
 
     // Timer 1 counts down every cycle. It runs out when it steps from zero
     // to $FFFF, and takes its latch again the cycle after, so a timer
-    // loaded with N comes around every N + 2 cycles. In one-shot mode it
-    // keeps going around too, but only the first time raises the flag.
+    // loaded with N comes around every N + 2 cycles. It keeps going
+    // around in one-shot mode too, but running out only counts for
+    // something while the timer is armed. Writing the counter's high
+    // byte arms it, and running out in one-shot mode disarms it again.
+    // So a timer whose one shot is spent stays quiet even if it's then
+    // switched to free running: it takes a new write to the counter to
+    // wake it up. Each time it runs out armed, the pin flips over.
     private void TickTimer1()
     {
         if (_timer1Loads)
@@ -551,30 +572,35 @@ public sealed class Via
         }
 
         _timer1Loads = true;
-        if (Timer1FreeRuns)
+        if (!_timer1Armed)
         {
-            Raise(Timer1Interrupt);
-            _timer1Pin = !_timer1Pin;
+            return;
         }
-        else if (_timer1Armed)
+
+        Raise(Timer1Interrupt);
+        _timer1Armed = Timer1FreeRuns;
+        if (Timer1DrivesPin)
         {
-            Raise(Timer1Interrupt);
-            _timer1Armed = false;
-            _timer1Pin = true;
+            _timer1Pin = !_timer1Pin;
         }
     }
 
     // Timer 2 is one-shot only and has no latch for its high byte. It
     // either counts cycles or counts falling edges on port B's bit 6. It
     // raises its flag once, stepping from zero to $FFFF, and then just
-    // keeps counting down.
+    // keeps counting down. A change of what it counts takes a cycle to
+    // sink in. While it sets the pace for the shift register, its low
+    // byte starts over from the latch each time it runs out instead of
+    // wrapping around, and only the high byte carries on down.
     private void TickTimer2()
     {
         var pb6 = (PortB & 0x40) != 0;
         var fell = _pb6Was && !pb6;
         _pb6Was = pb6;
 
-        if (Timer2CountsPulses)
+        var countsPulses = _timer2CountedPulses;
+        _timer2CountedPulses = Timer2CountsPulses;
+        if (countsPulses)
         {
             _timer2Holds = false;
             if (!fell)
@@ -588,7 +614,18 @@ public sealed class Via
             return;
         }
 
-        if (_timer2-- == 0 && _timer2Armed)
+        var ranOut = _timer2 == 0;
+        if (Timer2PacesShifter && (_timer2 & 0xFF) == 0)
+        {
+            ranOut = _timer2 >> 8 == 0;
+            _timer2 = (ushort)(((_timer2 - 0x100) & 0xFF00) | _timer2LatchLow);
+        }
+        else
+        {
+            _timer2--;
+        }
+
+        if (ranOut && _timer2Armed)
         {
             Raise(Timer2Interrupt);
             _timer2Armed = false;

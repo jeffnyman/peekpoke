@@ -238,7 +238,138 @@ public sealed class ViaTests
             levels.Add(via.Read(PortB) >> 7);
         }
 
-        Assert.Equal([1, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 0], levels);
+        // Starting the timer pulls the pin low, and from then on it
+        // flips over each time the timer runs out.
+        Assert.Equal([0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 1], levels);
+    }
+
+    [Fact]
+    public void ATimerWhoseOneShotIsSpentStaysQuietEvenWhenSwitchedToFreeRunning()
+    {
+        var via = new Via();
+        via.Write(Timer1Low, 0x01);
+        via.Write(Timer1High, 0x00);
+        Run(via, 3);
+        Assert.Equal(Via.Timer1Interrupt, via.Read(Flags) & Via.Timer1Interrupt);
+        via.Write(Flags, Via.Timer1Interrupt);
+
+        // The counter keeps going around every three cycles, but it has
+        // had its one shot, and changing the mode doesn't give it another.
+        via.Write(Auxiliary, 0x40);
+        Run(via, 60);
+        Assert.Equal(0, via.Read(Flags) & Via.Timer1Interrupt);
+
+        // Writing the counter does.
+        via.Write(Timer1High, 0x00);
+        Run(via, 3);
+        Assert.Equal(Via.Timer1Interrupt, via.Read(Flags) & Via.Timer1Interrupt);
+        via.Write(Flags, Via.Timer1Interrupt);
+        Run(via, 3);
+        Assert.Equal(Via.Timer1Interrupt, via.Read(Flags) & Via.Timer1Interrupt);
+    }
+
+    [Fact]
+    public void ATimerThatHasNeverBeenStartedRaisesNothingInFreeRunningMode()
+    {
+        var via = new Via();
+        via.Write(Timer1LatchLow, 0x01);
+        via.Write(Timer1LatchHigh, 0x00);
+        via.Write(Auxiliary, 0x40);
+
+        Run(via, 0x20000);
+
+        Assert.Equal(0, via.Read(Flags) & Via.Timer1Interrupt);
+    }
+
+    [Fact]
+    public void AFreeRunningTimerSwitchedToOneShotGoesOffOnceMoreAndThenStops()
+    {
+        var via = new Via();
+        via.Write(Auxiliary, 0x40);
+        via.Write(Timer1Low, 0x01);
+        via.Write(Timer1High, 0x00);
+        Run(via, 3);
+        via.Write(Flags, Via.Timer1Interrupt);
+
+        via.Write(Auxiliary, 0x00);
+        Run(via, 3);
+        Assert.Equal(Via.Timer1Interrupt, via.Read(Flags) & Via.Timer1Interrupt);
+        via.Write(Flags, Via.Timer1Interrupt);
+
+        Run(via, 60);
+        Assert.Equal(0, via.Read(Flags) & Via.Timer1Interrupt);
+    }
+
+    [Fact]
+    public void StartingTimer1WithItsOutputOffLeavesThePinHighAndTheTimeOutBringsItLow()
+    {
+        var via = new Via();
+        via.Write(Timer1Low, 0x02);
+        via.Write(Timer1High, 0x00);
+
+        // Switching the output on after the timer has started shows a
+        // pin that was never pulled low. When the timer runs out the pin
+        // flips over all the same, which this time means down.
+        via.Write(Auxiliary, 0x80);
+        Assert.Equal(0x80, via.PortBOutput & 0x80);
+        Run(via, 3);
+        Assert.Equal(0x80, via.PortBOutput & 0x80);
+        via.Tick();
+        Assert.Equal(0x00, via.PortBOutput & 0x80);
+
+        // And there it stays: the one shot is spent.
+        Run(via, 60);
+        Assert.Equal(0x00, via.PortBOutput & 0x80);
+    }
+
+    [Fact]
+    public void ATimerThatIsNotArmedLeavesItsPinAlone()
+    {
+        var via = new Via();
+        via.Write(Timer1LatchLow, 0x01);
+        via.Write(Timer1LatchHigh, 0x00);
+        via.Write(Auxiliary, 0xC0);
+
+        for (var cycle = 0; cycle < 60; cycle++)
+        {
+            via.Tick();
+            Assert.Equal(0x80, via.PortBOutput & 0x80);
+        }
+    }
+
+    [Fact]
+    public void AFreeRunningTimerDoesNotMoveItsPinWhileItsOutputIsOff()
+    {
+        var via = new Via();
+        via.Write(Auxiliary, 0x40);
+        via.Write(Timer1Low, 0x01);
+        via.Write(Timer1High, 0x00);
+
+        // Whether it has run out an odd or an even number of times, the
+        // pin is found resting high when the output is switched on.
+        Run(via, 3);
+        via.Write(Auxiliary, 0xC0);
+        Assert.Equal(0x80, via.PortBOutput & 0x80);
+
+        via.Write(Auxiliary, 0x40);
+        Run(via, 3);
+        via.Write(Auxiliary, 0xC0);
+        Assert.Equal(0x80, via.PortBOutput & 0x80);
+    }
+
+    [Fact]
+    public void SwitchingTheTimersOutputOffLetsItsPinGoBackHigh()
+    {
+        var via = new Via();
+        via.Write(Auxiliary, 0x80);
+        via.Write(Timer1Low, 0xFF);
+        via.Write(Timer1High, 0xFF);
+        Assert.Equal(0x00, via.PortBOutput & 0x80);
+
+        via.Write(Auxiliary, 0x00);
+        via.Write(Auxiliary, 0x80);
+
+        Assert.Equal(0x80, via.PortBOutput & 0x80);
     }
 
     [Fact]
@@ -274,6 +405,58 @@ public sealed class ViaTests
         via.Read(Timer2Low);
 
         Assert.Equal(0, via.Read(Flags) & Via.Timer2Interrupt);
+    }
+
+    [Fact]
+    public void Timer2TakesACycleToNoticeAChangeOfWhatItCounts()
+    {
+        var via = new Via();
+        via.Write(Auxiliary, 0x20);
+        via.Write(Timer2Low, 0x10);
+        via.Write(Timer2High, 0x00);
+        Run(via, 5);
+        Assert.Equal(0x10, Timer2(via));
+
+        // Told to count cycles, it sits out one more and then starts.
+        via.Write(Auxiliary, 0x00);
+        via.Tick();
+        Assert.Equal(0x10, Timer2(via));
+        via.Tick();
+        Assert.Equal(0x0F, Timer2(via));
+
+        // Told to count pulses again, it counts one more cycle and then
+        // stops.
+        via.Write(Auxiliary, 0x20);
+        via.Tick();
+        Assert.Equal(0x0E, Timer2(via));
+        Run(via, 5);
+        Assert.Equal(0x0E, Timer2(via));
+    }
+
+    [Theory]
+    [InlineData(0x04)]
+    [InlineData(0x10)]
+    [InlineData(0x14)]
+    public void WhileTimer2PacesTheShiftRegisterItsLowByteStartsOverAndTheHighByteCountsTheLaps(byte mode)
+    {
+        var via = new Via();
+        via.Write(Auxiliary, mode);
+        via.Write(Timer2Low, 0x03);
+        via.Write(Timer2High, 0x01);
+
+        // One cycle held, three down to $0100, one to start the low byte
+        // over, which takes the high byte down, and three down again.
+        Run(via, 5);
+        Assert.Equal(0x0003, Timer2(via));
+        Run(via, 3);
+        Assert.Equal(0x0000, Timer2(via));
+        Assert.Equal(0, via.Read(Flags) & Via.Timer2Interrupt);
+
+        // Now the high byte has nothing left, and that's the time-out:
+        // after nine cycles, where counting down from $0103 takes 261.
+        via.Tick();
+        Assert.Equal(Via.Timer2Interrupt, via.Read(Flags) & Via.Timer2Interrupt);
+        Assert.Equal(0xFF03, Timer2(via));
     }
 
     [Fact]

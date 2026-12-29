@@ -47,6 +47,10 @@ public sealed class Drive1541
     // and the CPU's cycle is 16 ticks.
     private const int TicksPerCycle = 16;
 
+    // The disk turns 300 times a minute, so once around is this many of
+    // the drive's cycles.
+    private const int CyclesPerTurn = ClockFrequency / 5;
+
     // How long the write-protect sensor sees daylight while one disk is
     // pulled out and another pushed in. The drive's program watches for
     // that to know the disk has changed.
@@ -71,6 +75,8 @@ public sealed class Drive1541
     private int _bitPosition;
     private int _bitPositionOf;
     private int _bitTicks;
+    private int _blankTicks;
+    private bool _byteReady;
 
     // The last ten bits read, and how many of them have gone by since the
     // last byte boundary.
@@ -181,6 +187,7 @@ public sealed class Drive1541
         _shifter = 0;
         _bitCount = 0;
         _sync = false;
+        _byteReady = false;
     }
 
     /// <summary>
@@ -227,9 +234,32 @@ public sealed class Drive1541
         return (_clockLow, _dataLow);
     }
 
+    /// <summary>
+    /// Whether the drive itself is pulling the clock line low, going by
+    /// what it was last told about the bus.
+    /// </summary>
+    public bool PullsClock => (Via1.PortBOutput & 0x08) != 0;
+
+    /// <summary>
+    /// Whether the drive itself is pulling the data line low, going by
+    /// what it was last told about the bus. That's either its program's
+    /// doing or the gate that answers attention.
+    /// </summary>
+    public bool PullsData => (Via1.PortBOutput & 0x02) != 0 || ((Via1.PortBOutput & 0x10) != 0) != _attentionLow;
+
     /// <summary>Runs the whole drive for exactly one cycle of its own clock.</summary>
     public void Tick()
     {
+        // A byte that came off the disk during the last cycle sets the
+        // CPU's overflow flag now: the pin takes a cycle to register. The
+        // sync detector has no such wait, and programs that look for a
+        // sync mark right after a byte count on the difference.
+        if (_byteReady)
+        {
+            _byteReady = false;
+            Cpu.SetOverflow();
+        }
+
         Via1.Tick();
         Via2.Tick();
         TurnDisk();
@@ -336,6 +366,31 @@ public sealed class Drive1541
             _bitTicks -= ticksPerBit;
             ReadBit();
         }
+
+        // Over a half track with nothing on it there are no bits to
+        // count, but the disk keeps turning all the same, once around
+        // every fifth of a second. Keep the head's place moving at that
+        // pace, measured in bits of the last track that had any, so it
+        // comes down at the right angle on the next one.
+        var length = TrackBits;
+        if (length != 0)
+        {
+            _bitPositionOf = length;
+            _blankTicks = 0;
+            return;
+        }
+
+        if (_bitPositionOf == 0)
+        {
+            return;
+        }
+
+        _blankTicks += _bitPositionOf;
+        while (_blankTicks >= CyclesPerTurn)
+        {
+            _blankTicks -= CyclesPerTurn;
+            _bitPosition = (_bitPosition + 1) % _bitPositionOf;
+        }
     }
 
     private void ReadBit()
@@ -385,7 +440,7 @@ public sealed class Drive1541
         {
             Via2.Ca1 = false;
             Via2.Ca1 = true;
-            Cpu.SetOverflow();
+            _byteReady = true;
         }
     }
 

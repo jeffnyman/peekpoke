@@ -8,16 +8,17 @@ using PeekPoke.Peripherals;
 namespace PeekPoke.Tests.Machines.C64;
 
 /// <summary>
-/// Runs video and sound chip test programs from the VICE project's
-/// collection: small programs, most of them checked against real machines,
-/// that each poke at one corner of a chip and report whether it behaved.
+/// Runs video chip, sound chip and disk drive test programs from the VICE
+/// project's collection: small programs, most of them checked against real
+/// machines, that each poke at one corner of the hardware and report
+/// whether it behaved.
 /// </summary>
 /// <remarks>
 /// <para>
 /// These are test programs, not emulator code, and they're used here the
 /// way any C64 program would be: loaded and run. The collection doesn't
 /// state a license, so none of it is in this repo. The fetch script pulls
-/// the two chips' directories into the test data directory. The programs
+/// the directories used here into the test data directory. The programs
 /// start from BASIC, so they need the original ROMs too, which means none
 /// of this runs in CI.
 /// </para>
@@ -374,6 +375,91 @@ public sealed class ViceTestProgramTests
     ];
 
 
+    // Programs that hand the disk drive a program of its own and judge
+    // what comes back. The machine's half of each still loads the quick
+    // way. It's the drive's half that needs a true drive on the bus, with
+    // the named disk in it where one is named. Left out:
+    //
+    //   inertia/drive-emu-check    Tells an emulator from a real drive by
+    //                              how the head settles after a step, and
+    //                              it's right about this one.
+    //   skew/skew1                 Wants the tracks of a .d64 offset from
+    //                              each other the way formatting leaves
+    //                              them. Here they all start at the same
+    //                              angle.
+    //   rpm/rpm3, format,          They write to the disk, and this drive
+    //   writeprotect               doesn't yet.
+    //   1541-testsuite             Hours of machine time.
+    //   interrupts/watchdog, pwm,  Nothing to report without someone at
+    //   diskchange                 the keyboard.
+    private static readonly (string Program, string? Disk)[] DrivePrograms =
+    [
+        ("drive/selftest/selftest.prg", null),
+        ("drive/openbus/openbus.prg", null),
+        ("drive/openbus/openbus2.prg", null),
+        ("drive/interrupts/timera.prg", null),
+        ("drive/defaults/defaults.prg", "drive/defaults/defaults.d64"),
+        ("drive/diskid/diskid1.prg", "drive/diskid/diskid.d64"),
+        ("drive/hls-protection/hlstest.prg", "drive/hls-protection/hlstest.g64"),
+        ("drive/rpm/rpm1.prg", "drive/rpm/rpm.d64"),
+        ("drive/rpm/rpm1.prg", "drive/rpm/rpm.g64"),
+        ("drive/rpm/rpm2.prg", "drive/rpm/rpm.d64"),
+        ("drive/rpm/rpm2.prg", "drive/rpm/rpm.g64"),
+        ("drive/scanner/scanner35.prg", "drive/scanner/scan35.d64"),
+        ("drive/scanner/scanner35.prg", "drive/scanner/scan35.g64"),
+        ("drive/scanner/scanner35e.prg", "drive/scanner/scan35err.d64"),
+        ("drive/scanner/scanner40.prg", "drive/scanner/scan40.d64"),
+        ("drive/scanner/scanner40.prg", "drive/scanner/scan40.g64"),
+        ("drive/scanner/scanner40e.prg", "drive/scanner/scan40err.d64"),
+        ("drive/scanner/scanner42.prg", "drive/scanner/scan42.d64"),
+        ("drive/scanner/scanner42.prg", "drive/scanner/scan42.g64"),
+        ("drive/scanner/scanner42e.prg", "drive/scanner/scan42err.d64"),
+        ("drive/skew/skew2.prg", "drive/skew/skew.g64"),
+    ];
+
+    // The ones that take a while. The first measures how long a signal
+    // takes to cross the serial bus and back, ten thousand times at each
+    // of ten delays for each of four cases, in BASIC. The rest put the
+    // drive's two interface chips through their paces, 256 samples at a
+    // time, and wait a few seconds between runs for the drive to reset.
+    private static readonly (string Program, string? Disk)[] SlowDrivePrograms =
+    [
+        ("drive/iecdelay/iec-bus-delay-auto.prg", null),
+        ("drive/viavarious/via1.prg", null),
+        ("drive/viavarious/via2.prg", null),
+        ("drive/viavarious/via3.prg", null),
+        ("drive/viavarious/via3a.prg", null),
+        ("drive/viavarious/via4.prg", null),
+        ("drive/viavarious/via5.prg", null),
+        ("drive/viavarious/via9.prg", null),
+        ("drive/viavarious/via10.prg", null),
+        ("drive/viavarious/via11.prg", null),
+        ("drive/viavarious/via12.prg", null),
+        ("drive/viavarious/via13.prg", null),
+        ("drive/viavarious/via14.prg", null),
+        ("drive/viavarious/via20.prg", null),
+        ("drive/viavarious/via21.prg", null),
+        ("drive/viavarious/via10-2.prg", null),
+        ("drive/viavarious/via11-2.prg", null),
+        ("drive/viavarious/via12-2.prg", null),
+        ("drive/viavarious/via13-2.prg", null),
+        ("drive/viavarious/via14-2.prg", null),
+    ];
+
+    [Fact]
+    public void DriveProgramsPass() => RunAllWithADrive(DrivePrograms, budget: 60_000_000);
+
+    [Fact]
+    public void SlowDriveProgramsPass()
+    {
+        if (Environment.GetEnvironmentVariable("PEEKPOKE_SLOW_TESTS") != "1")
+        {
+            Assert.Skip("Takes a while. Set PEEKPOKE_SLOW_TESTS=1 to run it.");
+        }
+
+        RunAllWithADrive(SlowDrivePrograms, budget: 400_000_000);
+    }
+
     [Fact]
     public void SoundChipProgramsPass() => RunAll(SoundPrograms, budget: 10_000_000);
 
@@ -487,6 +573,43 @@ public sealed class ViceTestProgramTests
                 complaints.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{Environment.NewLine}{pair.Value}")));
     }
 
+    // The same, with a true drive on the bus for each program and a disk
+    // in it where one is named. A drive can't be shared, so each program
+    // gets one of its own.
+    private static void RunAllWithADrive((string Program, string? Disk)[] programs, long budget)
+    {
+        var roms = LocalRoms.RequireC64();
+        LocalRoms.RequireDrive1541();
+        var loaded = programs.ToDictionary(
+            program => program.Disk is null ? program.Program : $"{program.Program} with {program.Disk}",
+            program => (Program: LoadProgram(program.Program), Disk: program.Disk is null ? null : LoadDisk(program.Disk)));
+        var complaints = new ConcurrentDictionary<string, string>();
+
+        Parallel.ForEach(loaded, program =>
+        {
+            var drive = LocalRoms.RequireDrive1541();
+            drive.Disk = program.Value.Disk;
+            if (Run(roms, program.Value.Program, budget, drive) is { } complaint)
+            {
+                complaints[program.Key] = complaint;
+            }
+        });
+
+        Assert.True(
+            complaints.IsEmpty,
+            $"{complaints.Count} of {programs.Length} programs didn't pass."
+            + Environment.NewLine
+            + string.Join(
+                Environment.NewLine,
+                complaints.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{Environment.NewLine}{pair.Value}")));
+    }
+
+    private static GcrDisk LoadDisk(string name)
+    {
+        var bytes = File.ReadAllBytes(TestData.Require(["vice-testprogs", .. name.Split('/')]));
+        return name.EndsWith(".g64", StringComparison.Ordinal) ? GcrDisk.FromG64(bytes) : GcrDisk.FromD64(D64Image.Parse(bytes));
+    }
+
     private static PrgFile LoadProgram(string name) =>
         PrgFile.Parse(File.ReadAllBytes(TestData.Require(["vice-testprogs", .. name.Split('/')])));
 
@@ -557,9 +680,9 @@ public sealed class ViceTestProgramTests
 
     // Returns nothing if the program reported success, or what it reported
     // and what was on the screen if it didn't.
-    private static string? Run(C64RomSet roms, PrgFile program, long budget)
+    private static string? Run(C64RomSet roms, PrgFile program, long budget, Drive1541? drive = null)
     {
-        var (c64, result) = Start(roms, program, budget, step: 20_000);
+        var (c64, result) = Start(roms, program, budget, step: 20_000, drive);
         if (c64 is null)
         {
             return "The machine never got to its prompt.";
@@ -579,10 +702,13 @@ public sealed class ViceTestProgramTests
     // Boots a machine, loads the program, runs it, and keeps going until
     // it writes to the result register or the budget runs out, looking
     // every so many cycles. Comes back with the machine and what was
-    // written, or with no machine if it never booted.
-    private static (Commodore64? Machine, int? Result) Start(C64RomSet roms, PrgFile program, long budget, int step)
+    // written, or with no machine if it never booted. A drive, if there
+    // is one, goes on the bus, but the program itself still loads the
+    // quick way.
+    private static (Commodore64? Machine, int? Result) Start(
+        C64RomSet roms, PrgFile program, long budget, int step, Drive1541? drive = null)
     {
-        var c64 = new Commodore64(roms) { FileSource = new SingleFileSource(program) };
+        var c64 = new Commodore64(roms) { FileSource = new SingleFileSource(program), Drive = drive };
 
         int? result = null;
         c64.Memory.IoWritten = (address, value) =>

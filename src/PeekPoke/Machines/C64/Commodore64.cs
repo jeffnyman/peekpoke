@@ -36,8 +36,27 @@ public sealed class Commodore64
     // clock of its own that runs a little faster.
     private const int ClockFrequency = 985_248;
 
+    // How long a change on the serial bus takes to get from one end to
+    // the other, in millionths of a machine cycle. The chips at each end
+    // take a while to drive their pins, and a line that's let go only
+    // drifts back up. Measured from the computer, out to a 1541 and back,
+    // it comes to a little under a microsecond more than the two
+    // programs account for, so this is half of that each way.
+    private const int BusDelay = 450_000;
+
+    private const int CycleParts = 1_000_000;
+
     private int _cyclesToMainsCycle = CyclesPerMainsCycle;
     private int _driveClock;
+
+    // What the machine is doing to the bus now and what it was doing a
+    // cycle ago, as bits 3 to 5 of the CIA's port, and what the drive is
+    // doing to clock and data: what has had time to arrive, and what's
+    // still on its way.
+    private int _busOut;
+    private int _busOutBefore;
+    private (bool Clock, bool Data) _drivePulls;
+    private (bool Clock, bool Data) _drivePullsComing;
 
     /// <summary>
     /// Creates a machine with the given ROMs, as if it had just been switched
@@ -267,12 +286,12 @@ public sealed class Commodore64
     private void UpdateSerialBus()
     {
         var driven = Cia2.PortAOutput;
-        var attentionLow = (driven & 0x08) != 0;
         var clockLow = (driven & 0x10) != 0;
         var dataLow = (driven & 0x20) != 0;
         if (Drive is not null)
         {
-            (clockLow, dataLow) = Drive.UpdateBus(attentionLow, clockLow, dataLow);
+            clockLow |= _drivePulls.Clock;
+            dataLow |= _drivePulls.Data;
         }
 
         Cia2.PortAInput = (byte)(0x3F | (clockLow ? 0x00 : 0x40) | (dataLow ? 0x00 : 0x80));
@@ -280,7 +299,10 @@ public sealed class Commodore64
 
     // The drive's clock is a flat million cycles a second against the
     // machine's 985,248, so most machine cycles it gets one of its own
-    // and every so often it gets two.
+    // and every so often it gets two. The two clocks aren't in step, so
+    // each of the drive's cycles ends somewhere inside one of the
+    // machine's, and that's what decides who has heard from whom: a
+    // change only counts once it has had time to cross the bus.
     private void RunDrive()
     {
         if (Drive is null)
@@ -288,12 +310,34 @@ public sealed class Commodore64
             return;
         }
 
+        // Whatever the machine's program last wrote, it wrote at the end
+        // of the cycle before this one. Anything the drive did during
+        // that cycle has arrived by the end of this one.
+        _busOutBefore = _busOut;
+        _busOut = Cia2.PortAOutput & 0x38;
+        _drivePulls = _drivePullsComing;
+
         _driveClock += Drive1541.ClockFrequency;
         while (_driveClock >= ClockFrequency)
         {
             _driveClock -= ClockFrequency;
-            UpdateSerialBus();
+
+            // What's left on the counter is how long before the end of
+            // this machine cycle the drive's cycle ends, in millionths
+            // of a machine cycle, so the rest is how long after the
+            // machine's last write.
+            var left = _driveClock;
+            var heard = CycleParts - left >= BusDelay ? _busOut : _busOutBefore;
+            Drive.UpdateBus((heard & 0x08) != 0, (heard & 0x10) != 0, (heard & 0x20) != 0);
             Drive.Tick();
+
+            // The drive may have changed its mind during that cycle, and
+            // the gate that answers attention follows the line directly.
+            _drivePullsComing = (Drive.PullsClock, Drive.PullsData);
+            if (left >= BusDelay)
+            {
+                _drivePulls = _drivePullsComing;
+            }
         }
     }
 
