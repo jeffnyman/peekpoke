@@ -125,6 +125,11 @@ internal sealed class DriveBay
             _files = image;
             _stream = false;
         }
+        else if (extension.Equals(".t64", StringComparison.OrdinalIgnoreCase))
+        {
+            _files = T64Image.Parse(bytes);
+            _disk = null;
+        }
         else
         {
             _files = new SingleFileSource(PrgFile.Parse(bytes));

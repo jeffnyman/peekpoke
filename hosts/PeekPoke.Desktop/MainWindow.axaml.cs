@@ -486,7 +486,7 @@ public partial class MainWindow : Window
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("C64 programs, disks, and cartridges") { Patterns = ["*.prg", "*.d64", "*.g64", "*.crt"] },
+                new FilePickerFileType("C64 programs, disks, and cartridges") { Patterns = ["*.prg", "*.t64", "*.d64", "*.g64", "*.crt"] },
                 FilePickerFileTypes.All,
             ],
         });
