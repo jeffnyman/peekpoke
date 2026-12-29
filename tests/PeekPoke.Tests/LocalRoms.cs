@@ -1,4 +1,5 @@
 using PeekPoke.Machines.C64;
+using PeekPoke.Peripherals;
 using PeekPoke.Roms;
 
 namespace PeekPoke.Tests;
@@ -18,20 +19,36 @@ internal static class LocalRoms
 {
     public static C64RomSet RequireC64()
     {
-        var directory = Environment.GetEnvironmentVariable("PEEKPOKE_ROMS");
-        if (string.IsNullOrEmpty(directory))
-        {
-            directory = Path.Combine(TestData.RepositoryRoot, "roms");
-        }
-
         try
         {
-            return C64RomSet.Load(new DirectoryRomProvider(directory));
+            return C64RomSet.Load(new DirectoryRomProvider(Directory));
         }
         catch (RomNotFoundException error)
         {
             Assert.Skip($"This test needs the original C64 ROMs. {error.Message}");
             throw;
+        }
+    }
+
+    public static Drive1541 RequireDrive1541()
+    {
+        try
+        {
+            return Drive1541.Load(new DirectoryRomProvider(Directory));
+        }
+        catch (RomNotFoundException error)
+        {
+            Assert.Skip($"This test needs the original 1541 ROM. {error.Message}");
+            throw;
+        }
+    }
+
+    private static string Directory
+    {
+        get
+        {
+            var directory = Environment.GetEnvironmentVariable("PEEKPOKE_ROMS");
+            return string.IsNullOrEmpty(directory) ? Path.Combine(TestData.RepositoryRoot, "roms") : directory;
         }
     }
 }
