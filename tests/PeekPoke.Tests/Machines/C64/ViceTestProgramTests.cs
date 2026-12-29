@@ -446,8 +446,47 @@ public sealed class ViceTestProgramTests
         ("drive/viavarious/via14-2.prg", null),
     ];
 
+    // These write to the disk, so the copy they get has its notch open.
+    // The first two lay down a track of their own past the end of the
+    // disk and time it going around. The third formats the disk and
+    // saves itself to it, in BASIC.
+    private static readonly (string Program, string? Disk)[] WritingDrivePrograms =
+    [
+        ("drive/rpm/rpm3.prg", "drive/rpm/rpm.d64"),
+        ("drive/rpm/rpm3.prg", "drive/rpm/rpm.g64"),
+        ("drive/format/format.prg", "drive/format/format.d64"),
+        ("drive/skew/skew1.prg", "drive/skew/skew.d64"),    ];
+
     [Fact]
     public void DriveProgramsPass() => RunAllWithADrive(DrivePrograms, budget: 60_000_000);
+
+    [Fact]
+    public void DriveProgramsThatWriteToTheDiskPass() =>
+        RunAllWithADrive(WritingDrivePrograms, budget: 200_000_000, writable: true);
+
+    // This one has no verdict of its own. It writes garbage over track 18
+    // with drive code of its own, which never looks at the write-protect
+    // sensor the way the drive's program does. On a protected disk the
+    // garbage must go nowhere all the same.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WritingBehindTheDrivesBackOnlyWorksOnADiskThatIsNotProtected(bool writeProtected)
+    {
+        var roms = LocalRoms.RequireC64();
+        var drive = LocalRoms.RequireDrive1541();
+        var disk = LoadDisk("drive/writeprotect/writer.d64");
+        disk.WriteProtected = writeProtected;
+        var before = disk.Track(34).ToArray();
+        drive.Disk = disk;
+
+        var (c64, _) = Start(roms, LoadProgram("drive/writeprotect/writer.prg"), budget: 15_000_000, step: 20_000, drive);
+
+        Assert.NotNull(c64);
+        Assert.Equal(!writeProtected, disk.Changed);
+        Assert.Equal(writeProtected, before.AsSpan().SequenceEqual(disk.Track(34)));
+        Assert.Equal(writeProtected, disk.ReadSector(18, 0) is not null);
+    }
 
     [Fact]
     public void SlowDriveProgramsPass()
@@ -576,7 +615,7 @@ public sealed class ViceTestProgramTests
     // The same, with a true drive on the bus for each program and a disk
     // in it where one is named. A drive can't be shared, so each program
     // gets one of its own.
-    private static void RunAllWithADrive((string Program, string? Disk)[] programs, long budget)
+    private static void RunAllWithADrive((string Program, string? Disk)[] programs, long budget, bool writable = false)
     {
         var roms = LocalRoms.RequireC64();
         LocalRoms.RequireDrive1541();
@@ -589,6 +628,11 @@ public sealed class ViceTestProgramTests
         {
             var drive = LocalRoms.RequireDrive1541();
             drive.Disk = program.Value.Disk;
+            if (drive.Disk is not null)
+            {
+                drive.Disk.WriteProtected = !writable;
+            }
+
             if (Run(roms, program.Value.Program, budget, drive) is { } complaint)
             {
                 complaints[program.Key] = complaint;

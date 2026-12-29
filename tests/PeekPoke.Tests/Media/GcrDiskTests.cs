@@ -51,15 +51,15 @@ public sealed class GcrDiskTests
     }
 
     [Fact]
-    public void ATrackStartsWithASyncMarkAndTheHeaderOfSectorZero()
+    public void TheFirstTrackStartsWithASyncMarkAndTheHeaderOfSectorZero()
     {
         var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Named("X", "AB").Build()));
 
-        var track = disk.Track(34);
+        var track = disk.Track(0);
 
-        // Track 18, sector 0, ID "AB". The checksum is the four of them
+        // Track 1, sector 0, ID "AB". The checksum is the four of them
         // exclusive-ored together.
-        byte[] header = [0x08, 0 ^ 18 ^ 0x42 ^ 0x41, 0, 18, 0x42, 0x41, 0x0F, 0x0F];
+        byte[] header = [0x08, 0 ^ 1 ^ 0x42 ^ 0x41, 0, 1, 0x42, 0x41, 0x0F, 0x0F];
         Assert.Equal([0xFF, 0xFF, 0xFF, 0xFF, 0xFF], track[..5].ToArray());
         Assert.Equal(Record(header), track.Slice(5, 10).ToArray());
         Assert.Equal(Enumerable.Repeat((byte)0x55, 9), track.Slice(15, 9).ToArray());
@@ -318,6 +318,185 @@ public sealed class GcrDiskTests
 
     // A disk where every sector is different from every other, so one
     // read in the wrong place shows up.
+    // Where sector 0 starts on each track of a disk the drive's own
+    // program formatted, in ten-thousandths of a turn. Measured once from
+    // a format run with the original ROM, and written down here.
+    private static readonly int[] FormattedStarts =
+    [
+        2921, 9790, 6659, 3528, 397, 7266, 4134, 1003, 7872, 4741, 1610, 8479, 5348, 2217, 9085, 5954, 2823,
+        754, 9638, 8521, 7406, 6290, 5173, 4057,
+        6359, 7284, 8207, 9132, 55, 980,
+        9756, 2717, 5679, 8642, 1605,
+    ];
+
+    [Fact]
+    public void EachTrackStartsPartwayAroundFromTheLastTheWayFormattingLeavesThem()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Build()));
+
+        Assert.Equal(0, TrackLayout.StartOfSector(disk, 1, 0));
+        for (var track = 2; track <= 35; track++)
+        {
+            var expected = (FormattedStarts[track - 1] - FormattedStarts[0] + 10_000) % 10_000 / 10_000.0;
+            var off = Math.Abs(TrackLayout.AngleOfSector(disk, track, 0) - expected);
+            Assert.True(Math.Min(off, 1 - off) < 0.003, $"Track {track} starts {off:F4} of a turn from where it should.");
+        }
+    }
+
+    [Fact]
+    public void TracksPastTheUsual35KeepSteppingAroundTheSameWay()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(new byte[802 * 256]));
+
+        for (var track = 36; track <= 42; track++)
+        {
+            var step = TrackLayout.AngleOfSector(disk, track, 0) - TrackLayout.AngleOfSector(disk, track - 1, 0);
+            Assert.InRange(((step % 1) + 1) % 1, 0.2955, 0.2969);
+        }
+    }
+
+    [Fact]
+    public void SectorsFollowOneAnotherInOrderWhereverTheTrackStarts()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Build()));
+
+        // Track 18: 19 sectors of 354 bytes leave 416 over, 21 for each.
+        var first = TrackLayout.StartOfSector(disk, 18, 0);
+        for (var sector = 1; sector < 19; sector++)
+        {
+            Assert.Equal((first + (sector * 375 * 8)) % (7142 * 8), TrackLayout.StartOfSector(disk, 18, sector));
+        }
+    }
+
+    [Fact]
+    public void ADiskMadeFromAnImageStartsOutProtectedAndUnchanged()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(new D64Builder().Build()));
+        var stream = GcrDisk.FromG64(G64(disk));
+
+        Assert.True(disk.WriteProtected);
+        Assert.False(disk.Changed);
+        Assert.True(stream.WriteProtected);
+        Assert.False(stream.Changed);
+    }
+
+    [Fact]
+    public void ABlankDiskHasNothingOnItAndCanBeWritten()
+    {
+        var disk = GcrDisk.Blank();
+
+        Assert.False(disk.WriteProtected);
+        Assert.False(disk.Changed);
+        for (var halfTrack = 0; halfTrack < GcrDisk.HalfTracks; halfTrack++)
+        {
+            Assert.Equal(0, disk.Track(halfTrack).Length);
+        }
+    }
+
+    // The drive stops writing before the very last byte of a sector is
+    // all the way out, which is what the two spare bytes are for.
+    [Fact]
+    public void ASectorReadsWhateverIsLeftInTheTwoSpareBytesAfterItsChecksum()
+    {
+        var image = D64Image.Parse(PatternedImage());
+        var disk = GcrDisk.FromD64(image);
+        var track = disk.Track(0).ToArray();
+
+        // Sector 0's data block: after the sync, header, gap and sync.
+        var spare = 5 + 10 + 9 + 5 + 325 - 2;
+        track[spare] = 0x00;
+        track[spare + 1] = 0x00;
+        var changed = GcrDisk.FromG64(G64(disk, (halfTrack, bytes) => halfTrack == 0 ? track : bytes));
+
+        Assert.True(image.ReadSector(1, 0).SequenceEqual(changed.ReadSector(1, 0)));
+    }
+
+    [Theory]
+    [InlineData(35)]
+    [InlineData(40)]
+    [InlineData(42)]
+    public void ADiskTurnsBackIntoTheImageItCameFrom(int tracks)
+    {
+        var sectors = 683 + (Math.Min(tracks, 40) - 35) * 17 + Math.Max(tracks - 40, 0) * 17;
+        var bytes = new byte[sectors * 256];
+        PatternedImage().CopyTo(bytes, 0);
+        new Random(tracks).NextBytes(bytes.AsSpan(683 * 256));
+
+        var back = GcrDisk.FromD64(D64Image.Parse(bytes)).ToD64();
+
+        Assert.Equal(bytes, back);
+    }
+
+    [Fact]
+    public void AnImageOfADiskWithBadSectorsZeroesThemAndListsThemOnTheEnd()
+    {
+        var bytes = PatternedImage();
+        var disk = GcrDisk.FromD64(D64Image.Parse(bytes));
+
+        // Spoil the first byte of the data in track 1, sector 2, so its
+        // checksum no longer adds up.
+        var spoiled = GcrDisk.FromG64(G64(disk, (halfTrack, track) =>
+        {
+            if (halfTrack == 0)
+            {
+                var step = track.Length / 21;
+                var data = (2 * step) + 5 + 10 + 9 + 5;
+                Assert.Equal(0xFF, track[data - 1]);
+                track[data + 2] ^= 0x55;
+            }
+
+            return track;
+        }));
+        Assert.Null(spoiled.ReadSector(1, 2));
+
+        var back = spoiled.ToD64();
+
+        Assert.Equal(683 * 257, back.Length);
+        Assert.Equal(new byte[256], back[(2 * 256)..(3 * 256)]);
+        Assert.Equal(bytes[..(2 * 256)], back[..(2 * 256)]);
+        Assert.Equal(bytes[(3 * 256)..], back[(3 * 256)..(683 * 256)]);
+        var table = back[(683 * 256)..];
+        Assert.Equal(2, table[2]);
+        Assert.Equal(682, table.Count(code => code == 1));
+        Assert.Equal(35, D64Image.Parse(back).Tracks);
+    }
+
+    [Fact]
+    public void ABlankDiskMakesAnImageOfNothingButBadSectors()
+    {
+        var back = GcrDisk.Blank().ToD64();
+
+        Assert.Equal(683 * 257, back.Length);
+        Assert.All(back[..(683 * 256)], value => Assert.Equal(0, value));
+        Assert.All(back[(683 * 256)..], value => Assert.Equal(2, value));
+    }
+
+    [Fact]
+    public void AStreamImageWrittenOutIsLaidOutTheWayTheFormatSays()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(PatternedImage()));
+
+        var written = disk.ToG64();
+
+        Assert.Equal(G64(disk), written);
+    }
+
+    [Fact]
+    public void AStreamImageWrittenOutReadsBackWithEveryTrackAndSpeed()
+    {
+        var disk = GcrDisk.FromD64(D64Image.Parse(PatternedImage()));
+        var odd = GcrDisk.FromG64(G64(disk, (halfTrack, track) => halfTrack == 4 ? [.. track, .. new byte[400]] : track));
+
+        var back = GcrDisk.FromG64(odd.ToG64());
+
+        Assert.Equal(8092, back.Track(4).Length);
+        for (var halfTrack = 0; halfTrack < GcrDisk.HalfTracks; halfTrack++)
+        {
+            Assert.True(odd.Track(halfTrack).SequenceEqual(back.Track(halfTrack)), $"Half track {halfTrack}");
+            Assert.Equal(odd.SpeedZone(halfTrack), back.SpeedZone(halfTrack));
+        }
+    }
+
     private static byte[] PatternedImage()
     {
         var bytes = new D64Builder().Build();
@@ -404,13 +583,14 @@ public sealed class GcrDiskTests
         writer.Write("GCR-1541"u8);
         writer.Write((byte)0);
         writer.Write((byte)GcrDisk.HalfTracks);
-        writer.Write((ushort)7928);
+        var longest = Math.Max(7928, tracks.Max(track => track.Length));
+        writer.Write((ushort)longest);
 
         var offset = 12 + (GcrDisk.HalfTracks * 8);
         foreach (var track in tracks)
         {
             writer.Write(track.Length > 0 ? offset : 0);
-            offset += track.Length > 0 ? 7930 : 0;
+            offset += track.Length > 0 ? longest + 2 : 0;
         }
 
         for (var halfTrack = 0; halfTrack < tracks.Length; halfTrack++)
@@ -422,7 +602,7 @@ public sealed class GcrDiskTests
         {
             writer.Write((ushort)track.Length);
             writer.Write(track);
-            writer.Write(new byte[7928 - track.Length]);
+            writer.Write(new byte[longest - track.Length]);
         }
 
         writer.Flush();

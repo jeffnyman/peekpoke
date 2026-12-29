@@ -27,11 +27,12 @@ namespace PeekPoke.Peripherals;
 /// drive that's plugged into it.
 /// </para>
 /// <para>
-/// Still missing: writing. The disk is treated as write-protected, so the
-/// drive's program refuses to save, scratch, or format. The read head
-/// also has it easy: it gets clean bits at whatever speed the drive is
-/// set to, where a real one has to pull them out of a wobbly signal and
-/// reads garbage at the wrong speed.
+/// The drive writes as well as reads, to any disk that isn't
+/// write-protected, so saving, scratching and formatting all work. The
+/// changes are made to the <see cref="GcrDisk"/> in memory. The head has
+/// it easy both ways, though: it gets and leaves clean bits at whatever
+/// speed the drive is set to, where a real one has to pull them out of a
+/// wobbly signal and reads garbage at the wrong speed.
 /// </para>
 /// </remarks>
 public sealed class Drive1541
@@ -77,6 +78,11 @@ public sealed class Drive1541
     private int _bitTicks;
     private int _blankTicks;
     private bool _byteReady;
+
+    // The byte on its way out to the disk, top bit next, and whether the
+    // head was writing when the last bit went by.
+    private byte _writeByte;
+    private bool _wasWriting;
 
     // The last ten bits read, and how many of them have gone by since the
     // last byte boundary.
@@ -313,7 +319,8 @@ public sealed class Drive1541
         // The sensor is a light shining through the notch in the disk's
         // sleeve. With no disk, or a notch, it sees the light and reads
         // 1. Every disk here has its notch covered.
-        var seesLight = _disk is null || _diskChangeLeft > 0;
+        var settled = _disk is null || !_disk.WriteProtected;
+        var seesLight = settled != (_diskChangeLeft > 0);
         Via2.PortBInput = (byte)(0x6F | (seesLight ? 0x10 : 0x00) | (_sync ? 0x00 : 0x80));
     }
 
@@ -395,8 +402,25 @@ public sealed class Drive1541
 
     private void ReadBit()
     {
+        // CB2 low switches the head from reading to writing. Bytes for the
+        // head are picked up from port A at each byte boundary, and until
+        // the first boundary comes there's nothing new to send, so what
+        // goes onto the disk first is the rest of the byte that was last
+        // read.
+        var writing = !Via2.Cb2Output && _disk is { WriteProtected: false } && _diskChangeLeft == 0;
+        if (writing && !_wasWriting)
+        {
+            _writeByte = (byte)_shifter;
+        }
+
+        _wasWriting = writing;
+
         var bit = 0;
-        if (_disk is not null && _diskChangeLeft == 0)
+        if (writing)
+        {
+            bit = WriteBit();
+        }
+        else if (_disk is not null && _diskChangeLeft == 0)
         {
             var track = _disk.Track(HalfTrack);
             if (track.Length > 0)
@@ -431,17 +455,51 @@ public sealed class Drive1541
             return;
         }
 
-        // A whole byte. It goes to port A, and if the program has asked
-        // to be told (CA2 high), the "byte ready" line pulses: that
-        // clocks the byte into the VIA and sets the CPU's overflow flag.
+        // A whole byte. Reading, it goes to port A. Writing, the next one
+        // comes from there. Either way, if the program has asked to be
+        // told (CA2 high), the "byte ready" line pulses: that clocks the
+        // byte into the VIA and sets the CPU's overflow flag.
         _bitCount = 0;
-        Via2.PortAInput = (byte)_shifter;
+        if (writing)
+        {
+            _writeByte = Via2.PortAOutput;
+        }
+        else
+        {
+            Via2.PortAInput = (byte)_shifter;
+        }
+
         if (Via2.Ca2Output)
         {
             Via2.Ca1 = false;
             Via2.Ca1 = true;
             _byteReady = true;
         }
+    }
+
+    // Puts the next bit of the outgoing byte onto the disk. A track that
+    // was never written comes into being at the speed the drive is set
+    // to, with the head at the angle it was already at.
+    private int WriteBit()
+    {
+        var speed = (Via2.PortBOutput >> 5) & 0x03;
+        var length = _disk!.TrackBitsForWriting(HalfTrack, speed);
+        if (_bitPositionOf != length)
+        {
+            _bitPosition = _bitPositionOf == 0 ? 0 : (int)((long)_bitPosition * length / _bitPositionOf);
+            _bitPositionOf = length;
+        }
+
+        if (_bitPosition >= length)
+        {
+            _bitPosition = 0;
+        }
+
+        var bit = _writeByte >> 7;
+        _writeByte <<= 1;
+        _disk.WriteBit(HalfTrack, _bitPosition, bit);
+        _bitPosition++;
+        return bit;
     }
 
     /// <summary>Loads the drive's ROM from a provider and creates a drive with it.</summary>

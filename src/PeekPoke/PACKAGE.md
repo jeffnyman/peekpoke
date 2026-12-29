@@ -78,10 +78,30 @@ c64.FileSource = null;
 c64.Drive = drive;
 ```
 
+The drive writes, too: `SAVE`, scratching files, formatting, whatever the software asks of it. A disk made from a file starts out write-protected, so nothing changes it by accident. Take the sticker off, and when something has been written, turn the disk back into a file yourself. The library never touches the file system on its own.
+
+```csharp
+// Let the drive write to the disk that's in it.
+drive.Disk.WriteProtected = false;
+
+// ...later, after a SAVE"NAME",8 has run its course:
+if (drive.Disk.Changed)
+{
+    File.WriteAllBytes("disk.d64", drive.Disk.ToD64());
+    drive.Disk.Changed = false;
+}
+
+// Or start from a blank disk and format it the way you always did:
+// OPEN15,8,15,"N:NAME,ID":CLOSE15
+drive.Disk = GcrDisk.Blank();
+```
+
+A `.g64` goes back out with `ToG64()`, which keeps the disk's raw bit stream as it is.
+
 ## What's in it, and what isn't
 
-In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg` and `.d64` loading, `.crt` cartridges of the common kinds, and a true 1541 disk drive that reads `.d64` and `.g64` disks.
+In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg` and `.d64` loading, `.crt` cartridges of the common kinds, and a true 1541 disk drive that reads and writes `.d64` and `.g64` disks.
 
-Not yet: writing to disk, tape, NTSC, and the Commodore 128.
+Not yet: tape, NTSC, and the Commodore 128.
 
 The source, the tests, and a small desktop app that puts all of this in a window are at https://github.com/jeffnyman/peekpoke.
