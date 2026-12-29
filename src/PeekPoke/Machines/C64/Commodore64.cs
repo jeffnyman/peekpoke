@@ -19,7 +19,8 @@ namespace PeekPoke.Machines.C64;
 /// <para>
 /// This is a PAL machine, and it's still being built. So far it has a CPU,
 /// memory, the video chip, the sound chip, the two CIAs with their timers,
-/// a keyboard, and two joysticks.
+/// a keyboard, two joysticks, a cartridge port, and a place on the serial
+/// bus for a disk drive.
 /// </para>
 /// </remarks>
 public sealed class Commodore64
@@ -31,7 +32,12 @@ public sealed class Commodore64
 
     private readonly KernalLoadTrap _loadTrap;
 
+    // A PAL machine's clock, in cycles per second. The disk drive has a
+    // clock of its own that runs a little faster.
+    private const int ClockFrequency = 985_248;
+
     private int _cyclesToMainsCycle = CyclesPerMainsCycle;
+    private int _driveClock;
 
     /// <summary>
     /// Creates a machine with the given ROMs, as if it had just been switched
@@ -125,6 +131,25 @@ public sealed class Commodore64
     }
 
     /// <summary>
+    /// The disk drive on the serial bus, or <see langword="null"/> for
+    /// none. This is a whole 1541, running its own program on its own
+    /// CPU, in step with the machine.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Put a disk in it with <see cref="Drive1541.Disk"/>. Loading then
+    /// takes as long as it really did, and the drive needs a second or
+    /// so after a reset before it will answer at all.
+    /// </para>
+    /// <para>
+    /// A <see cref="FileSource"/> gets in ahead of the drive for a plain
+    /// <c>LOAD</c> from device 8, so set that to <see langword="null"/>
+    /// to have loads go to the drive.
+    /// </para>
+    /// </remarks>
+    public Drive1541? Drive { get; set; }
+
+    /// <summary>
     /// The cartridge in the expansion port, or <see langword="null"/>
     /// for an empty port.
     /// </summary>
@@ -150,7 +175,8 @@ public sealed class Commodore64
     /// the ROMs are switched back in, and the sound chip and both CIAs are
     /// reset. RAM keeps its
     /// contents, and so does the video chip, which has no reset line of its
-    /// own.
+    /// own. The reset line also runs down the serial bus, so a disk drive
+    /// is reset along with the machine.
     /// </summary>
     public void Reset()
     {
@@ -159,6 +185,7 @@ public sealed class Commodore64
         Cia1.Reset();
         Cia2.Reset();
         Cpu.Reset();
+        Drive?.Reset();
     }
 
     /// <summary>Runs the whole machine for exactly one clock cycle.</summary>
@@ -178,6 +205,7 @@ public sealed class Commodore64
             Cia2.TickTimeOfDay();
         }
 
+        RunDrive();
         UpdateSerialBus();
         UpdateKeyboardAndJoysticks();
 
@@ -230,17 +258,43 @@ public sealed class Commodore64
         Vic.LightPenLow = (Cia1.PortB & 0x10) == 0;
     }
 
-    // The serial bus has a clock line and a data line, and any device can
-    // pull either one low. The C64 drives them from port A of the second CIA
-    // through inverters, so a 1 on bit 4 or 5 pulls the line low, and it
-    // reads the lines back, not inverted, on bits 6 and 7. With nothing else
-    // on the bus, what it reads is just its own doing.
+    // The serial bus has an attention line, a clock line and a data line,
+    // and any device can pull clock or data low. The C64 drives all three
+    // from port A of the second CIA through inverters, so a 1 on bit 3, 4
+    // or 5 pulls the line low, and it reads clock and data back, not
+    // inverted, on bits 6 and 7. With nothing else on the bus, what it
+    // reads is just its own doing.
     private void UpdateSerialBus()
     {
         var driven = Cia2.PortAOutput;
-        var clockLine = (driven & 0x10) == 0;
-        var dataLine = (driven & 0x20) == 0;
-        Cia2.PortAInput = (byte)(0x3F | (clockLine ? 0x40 : 0x00) | (dataLine ? 0x80 : 0x00));
+        var attentionLow = (driven & 0x08) != 0;
+        var clockLow = (driven & 0x10) != 0;
+        var dataLow = (driven & 0x20) != 0;
+        if (Drive is not null)
+        {
+            (clockLow, dataLow) = Drive.UpdateBus(attentionLow, clockLow, dataLow);
+        }
+
+        Cia2.PortAInput = (byte)(0x3F | (clockLow ? 0x00 : 0x40) | (dataLow ? 0x00 : 0x80));
+    }
+
+    // The drive's clock is a flat million cycles a second against the
+    // machine's 985,248, so most machine cycles it gets one of its own
+    // and every so often it gets two.
+    private void RunDrive()
+    {
+        if (Drive is null)
+        {
+            return;
+        }
+
+        _driveClock += Drive1541.ClockFrequency;
+        while (_driveClock >= ClockFrequency)
+        {
+            _driveClock -= ClockFrequency;
+            UpdateSerialBus();
+            Drive.Tick();
+        }
     }
 
     /// <summary>Runs the machine for a number of clock cycles.</summary>

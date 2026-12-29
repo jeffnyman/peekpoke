@@ -203,6 +203,18 @@ public sealed partial class Mos6502
     public bool IsJammed => _step != 0 && _instruction.Mode == Mode.Jam;
 
     /// <summary>
+    /// Pulses the SO pin, which sets the overflow flag from outside, with
+    /// no instruction involved.
+    /// </summary>
+    /// <remarks>
+    /// Hardly anything uses this pin, but the 1541 disk drive depends on
+    /// it: the drive's electronics pulse it for every byte that comes off
+    /// the disk, and the drive's program waits for a byte by spinning on
+    /// a branch until the flag goes up.
+    /// </remarks>
+    public void SetOverflow() => _p |= FlagOverflow;
+
+    /// <summary>
     /// Pulls the reset line. Whatever the CPU was doing is abandoned, and the
     /// next seven cycles run the reset sequence, ending with the program
     /// counter loaded from the vector at $FFFC.

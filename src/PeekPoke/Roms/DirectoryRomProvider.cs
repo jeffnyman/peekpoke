@@ -12,6 +12,7 @@ namespace PeekPoke.Roms;
 /// <item><description>BASIC: <c>basic</c>, <c>basic.rom</c>, <c>basic.bin</c>, <c>basic-901226-01.bin</c>, <c>basic.901226-01.bin</c></description></item>
 /// <item><description>KERNAL: <c>kernal</c>, <c>kernal.rom</c>, <c>kernal.bin</c>, <c>kernal-901227-03.bin</c>, <c>kernal.901227-03.bin</c></description></item>
 /// <item><description>Character: <c>chargen</c>, <c>chargen.rom</c>, <c>chargen.bin</c>, <c>chargen-901225-01.bin</c>, <c>characters.901225-01.bin</c></description></item>
+/// <item><description>1541 drive: <c>dos1541</c>, <c>dos1541.rom</c>, <c>dos1541.bin</c>, <c>dos1541-325302-01+901229-05.bin</c>, <c>dos1541ii-251968-03.bin</c></description></item>
 /// </list>
 /// <para>
 /// If your files are named something else, rename them or write your own
@@ -25,6 +26,7 @@ public sealed class DirectoryRomProvider : IRomProvider
         [RomKind.C64Basic] = ["basic", "basic.rom", "basic.bin", "basic-901226-01.bin", "basic.901226-01.bin"],
         [RomKind.C64Kernal] = ["kernal", "kernal.rom", "kernal.bin", "kernal-901227-03.bin", "kernal.901227-03.bin"],
         [RomKind.C64Character] = ["chargen", "chargen.rom", "chargen.bin", "chargen-901225-01.bin", "characters.901225-01.bin"],
+        [RomKind.Drive1541] = ["dos1541", "dos1541.rom", "dos1541.bin", "dos1541-325302-01+901229-05.bin", "dos1541ii-251968-03.bin"],
     };
 
     private readonly string _directory;
