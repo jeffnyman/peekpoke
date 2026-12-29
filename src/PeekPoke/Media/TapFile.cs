@@ -1,0 +1,117 @@
+using System.Buffers.Binary;
+
+namespace PeekPoke.Media;
+
+/// <summary>
+/// A <c>.tap</c> file: a recording of a cassette tape, kept as the length
+/// of every pulse on it.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A C64 tape is a square wave, and all the machine ever looks at is how
+/// long it is from one falling edge to the next. So that's all a
+/// <c>.tap</c> keeps: one number per pulse, counted in the machine's own
+/// clock cycles. It knows nothing about bytes or files. Whatever scheme
+/// the tape used to turn pulses into data, the KERNAL's own slow one or
+/// a game's fast loader, the pulses are the same pulses, and it's up to
+/// the program reading them to make sense of them.
+/// </para>
+/// <para>
+/// The file starts with the text <c>C64-TAPE-RAW</c>, a version, and how
+/// many bytes of pulses follow. Each byte is a pulse that many times
+/// eight cycles long. A zero byte means the pulse was too long to fit. In
+/// version 1 the exact length follows in the next three bytes. In version
+/// 0 it's lost, so a zero there is taken as a silence of 256 times eight
+/// cycles tacked onto the front of the next pulse.
+/// </para>
+/// </remarks>
+public sealed class TapFile
+{
+    private const int HeaderSize = 20;
+    private const int CyclesPerUnit = 8;
+
+    // What a zero byte stands for when the file doesn't say: one more
+    // than the longest pulse a byte can hold.
+    private const int Overflow = 256 * CyclesPerUnit;
+
+    private static readonly byte[] Signature = "C64-TAPE-RAW"u8.ToArray();
+
+    private readonly int[] _pulses;
+
+    private TapFile(int version, int[] pulses)
+    {
+        Version = version;
+        _pulses = pulses;
+    }
+
+    /// <summary>Which version of the format the file was in: 0 or 1.</summary>
+    public int Version { get; }
+
+    /// <summary>
+    /// The pulses on the tape in order, each one the number of clock
+    /// cycles from one falling edge to the next.
+    /// </summary>
+    public ReadOnlySpan<int> Pulses => _pulses;
+
+    /// <summary>Reads a tape from the raw bytes of a <c>.tap</c>.</summary>
+    /// <param name="bytes">The whole file.</param>
+    /// <returns>The tape.</returns>
+    /// <exception cref="ArgumentException">The file isn't a C64 <c>.tap</c>, or it's a version this doesn't read.</exception>
+    /// <remarks>
+    /// The length in the header is often wrong, so it's only believed when
+    /// it's shorter than what's there. A long pulse cut off by the end of
+    /// the file is dropped.
+    /// </remarks>
+    public static TapFile Parse(ReadOnlySpan<byte> bytes)
+    {
+        if (bytes.Length < HeaderSize || !bytes[..Signature.Length].SequenceEqual(Signature))
+        {
+            throw new ArgumentException("This isn't a .tap file: it doesn't start with C64-TAPE-RAW.", nameof(bytes));
+        }
+
+        int version = bytes[12];
+        if (version > 1)
+        {
+            throw new ArgumentException(
+                $"This .tap file is version {version}. Only versions 0 and 1 are for the C64.", nameof(bytes));
+        }
+
+        var claimed = BinaryPrimitives.ReadUInt32LittleEndian(bytes[16..]);
+        var data = bytes[HeaderSize..];
+        if (claimed < data.Length)
+        {
+            data = data[..(int)claimed];
+        }
+
+        var pulses = new List<int>(data.Length);
+        var silence = 0;
+        for (var at = 0; at < data.Length; at++)
+        {
+            if (data[at] != 0)
+            {
+                pulses.Add(silence + (data[at] * CyclesPerUnit));
+                silence = 0;
+            }
+            else if (version == 0)
+            {
+                silence += Overflow;
+            }
+            else if (at + 3 < data.Length)
+            {
+                var cycles = data[at + 1] | (data[at + 2] << 8) | (data[at + 3] << 16);
+                at += 3;
+                if (cycles > 0)
+                {
+                    pulses.Add(silence + cycles);
+                    silence = 0;
+                }
+            }
+            else
+            {
+                break;
+            }
+        }
+
+        return new TapFile(version, [.. pulses]);
+    }
+}
