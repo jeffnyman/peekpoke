@@ -150,6 +150,20 @@ public sealed class Commodore64
     }
 
     /// <summary>
+    /// The cassette deck plugged into the back of the machine. It's
+    /// always there. Put a tape in it with <see cref="Peripherals.Datasette.Tape"/>
+    /// and press its PLAY button with <see cref="Peripherals.Datasette.Play"/>
+    /// when the KERNAL asks.
+    /// </summary>
+    /// <remarks>
+    /// Its buttons show up on the processor port's sense line, the port's
+    /// motor line runs its motor, and its read line goes to the FLAG pin
+    /// of the first CIA. Loading from tape is done by the program on the
+    /// machine timing those pulses, so it takes as long as it really did.
+    /// </remarks>
+    public Datasette Datasette { get; } = new();
+
+    /// <summary>
     /// The disk drive on the serial bus, or <see langword="null"/> for
     /// none. This is a whole 1541, running its own program on its own
     /// CPU, in step with the machine.
@@ -227,6 +241,7 @@ public sealed class Commodore64
         RunDrive();
         UpdateSerialBus();
         UpdateKeyboardAndJoysticks();
+        RunDatasette();
 
         // The video chip and the first CIA share the IRQ line. Either one
         // can pull it. NMI is shared the same way, between the second CIA
@@ -258,6 +273,16 @@ public sealed class Commodore64
             Tick();
         }
         while (Vic.FrameCount == frame);
+    }
+
+    // The cassette port: sense and motor on the processor port, and the
+    // read line on the first CIA's FLAG pin.
+    private void RunDatasette()
+    {
+        Memory.Port.CassetteSense = !Datasette.PlayPressed;
+        Datasette.MotorOn = Memory.Port.CassetteMotor;
+        Datasette.Tick();
+        Cia1.Flag = Datasette.ReadLine;
     }
 
     // The keyboard's sixteen wires run to the first CIA, and the two
