@@ -16,9 +16,11 @@ namespace PeekPoke.Chips;
 /// <para>
 /// Sixteen registers, repeated every sixteen addresses. This models the
 /// original 6526, where the interrupt line follows the interrupt flag by one
-/// cycle. Still missing: the serial shift register (its data register just
-/// holds what was written) and the FLAG and CNT pins. Timers set to count
-/// CNT pulses never count.
+/// cycle. The FLAG pin is here: it's an input that does one thing, which
+/// is to set an interrupt flag when it goes from high to low. Still
+/// missing: the serial shift register (its data register just holds what
+/// was written) and the CNT pin. Timers set to count CNT pulses never
+/// count.
 /// </para>
 /// </remarks>
 public sealed class Cia
@@ -26,6 +28,9 @@ public sealed class Cia
     private const byte TimerAInterrupt = 0x01;
     private const byte TimerBInterrupt = 0x02;
     private const byte AlarmInterrupt = 0x04;
+    private const byte FlagInterrupt = 0x10;
+
+    private bool _flag = true;
     private const byte InterruptSources = 0x1F;
 
     private readonly Timer _timerA = new();
@@ -142,6 +147,29 @@ public sealed class Cia
         _timerB.Reset();
         _clockSnapshotHeld = false;
         _clockStopped = false;
+    }
+
+    /// <summary>
+    /// The level on the FLAG pin, high with nothing connected. The moment
+    /// it goes from high to low, the chip sets its flag interrupt. Going
+    /// back up does nothing, and neither does staying low.
+    /// </summary>
+    /// <remarks>
+    /// On a C64 the first CIA's FLAG pin is the cassette deck's read line,
+    /// and the second one's is on the user port.
+    /// </remarks>
+    public bool Flag
+    {
+        get => _flag;
+        set
+        {
+            if (_flag && !value)
+            {
+                Raise(FlagInterrupt);
+            }
+
+            _flag = value;
+        }
     }
 
     /// <summary>Advances the chip by one clock cycle.</summary>
