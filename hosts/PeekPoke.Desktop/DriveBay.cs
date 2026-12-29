@@ -20,6 +20,11 @@ namespace PeekPoke.Desktop;
 /// The true drive needs the 1541's own ROM. Without it there's only the
 /// quick way.
 /// </para>
+/// <para>
+/// The true drive can also write to the disk. What it writes stays in
+/// memory: the file the disk came from is never touched. Whoever owns
+/// this asks for the disk's bytes and decides where they go.
+/// </para>
 /// </remarks>
 internal sealed class DriveBay
 {
@@ -27,7 +32,10 @@ internal sealed class DriveBay
     private readonly Drive1541? _drive;
     private IFileSource? _files;
     private GcrDisk? _disk;
+    private bool _stream;
+    private bool _written;
     private bool _trueDrive;
+    private bool _writeProtected;
 
     public DriveBay(Commodore64 c64, Drive1541? drive)
     {
@@ -54,9 +62,37 @@ internal sealed class DriveBay
 
     /// <summary>
     /// Whether what's in the drive can only be read by the true drive,
-    /// which is so for a <c>.g64</c>.
+    /// which is so for a <c>.g64</c> and for a blank disk that hasn't
+    /// been written to yet.
     /// </summary>
     public bool NeedsTrueDrive => _disk is not null && _files is null;
+
+    /// <summary>Whether there's a disk in the drive, as opposed to a lone program or nothing.</summary>
+    public bool HasDisk => _disk is not null;
+
+    /// <summary>The disk in the drive, if there is one.</summary>
+    public GcrDisk? Disk => _disk;
+
+    /// <summary>
+    /// Whether disks have a sticker over the notch, which stops the true
+    /// drive writing to them. Off to begin with, since nothing written
+    /// reaches a file unless it's saved on purpose.
+    /// </summary>
+    public bool WriteProtected
+    {
+        get => _writeProtected;
+        set
+        {
+            _writeProtected = value;
+            _disk?.WriteProtected = value;
+        }
+    }
+
+    /// <summary>Whether the drive has written to the disk since it was put in or last saved.</summary>
+    public bool HasChanges => _disk is { Changed: true };
+
+    /// <summary>The extension a saved copy of the disk should have, with its dot.</summary>
+    public string DiskExtension => _stream ? ".g64" : ".d64";
 
     /// <summary>
     /// Puts a file in the drive. A <c>.g64</c> switches the true drive
@@ -79,6 +115,7 @@ internal sealed class DriveBay
 
             _disk = disk;
             _files = null;
+            _stream = true;
             _trueDrive = true;
         }
         else if (extension.Equals(".d64", StringComparison.OrdinalIgnoreCase))
@@ -86,6 +123,7 @@ internal sealed class DriveBay
             var image = D64Image.Parse(bytes);
             _disk = GcrDisk.FromD64(image);
             _files = image;
+            _stream = false;
         }
         else
         {
@@ -93,7 +131,60 @@ internal sealed class DriveBay
             _disk = null;
         }
 
+        _written = false;
+        _disk?.WriteProtected = _writeProtected;
         Apply();
+    }
+
+    /// <summary>
+    /// Puts a blank disk in the drive, one that hasn't even been
+    /// formatted, and switches the true drive on, since formatting is
+    /// the drive's job.
+    /// </summary>
+    /// <exception cref="NotSupportedException">There's no true drive.</exception>
+    public void InsertBlank()
+    {
+        if (_drive is null)
+        {
+            throw new NotSupportedException(
+                "A blank disk needs the true drive to format it, and that needs the 1541's ROM beside the others.");
+        }
+
+        _disk = GcrDisk.Blank();
+        _disk.WriteProtected = _writeProtected;
+        _files = null;
+        _stream = false;
+        _written = false;
+        _trueDrive = true;
+        Apply();
+    }
+
+    /// <summary>
+    /// The disk as the bytes of a file, in the format its extension
+    /// names: a <c>.g64</c> keeps the raw tracks and anything else gets
+    /// a <c>.d64</c>.
+    /// </summary>
+    /// <param name="extension">The extension of the file being saved, with its dot.</param>
+    /// <returns>The file's bytes.</returns>
+    /// <exception cref="InvalidOperationException">There's no disk in the drive.</exception>
+    public byte[] DiskBytes(string extension)
+    {
+        if (_disk is null)
+        {
+            throw new InvalidOperationException("There's no disk in the drive to save.");
+        }
+
+        return extension.Equals(".g64", StringComparison.OrdinalIgnoreCase) ? _disk.ToG64() : _disk.ToD64();
+    }
+
+    /// <summary>Notes that the disk has been saved, so there are no changes left to lose.</summary>
+    public void MarkSaved()
+    {
+        if (_disk is { Changed: true })
+        {
+            _written = true;
+            _disk.Changed = false;
+        }
     }
 
     /// <summary>Takes out whatever is in the drive.</summary>
@@ -101,6 +192,7 @@ internal sealed class DriveBay
     {
         _files = null;
         _disk = null;
+        _written = false;
         Apply();
     }
 
@@ -108,6 +200,15 @@ internal sealed class DriveBay
     {
         if (!_trueDrive || _drive is null)
         {
+            // The quick way reads sectors, not the disk itself, so if the
+            // drive has written anything the sectors are read off again.
+            // A .g64 has no quick way at all.
+            if (_disk is not null && !_stream && (_written || _disk.Changed))
+            {
+                _written = _written || _disk.Changed;
+                _files = D64Image.Parse(_disk.ToD64());
+            }
+
             _c64.Drive = null;
             _c64.FileSource = _files;
             return;
