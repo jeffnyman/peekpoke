@@ -61,7 +61,7 @@ dotnet run --project hosts/PeekPoke.Desktop
 
 It needs the ROMs. It looks for them in a `roms/` directory (in the working directory, next to the app, or anywhere above it, so the top of this repo works), or wherever the `PEEKPOKE_ROMS` environment variable points, or wherever you tell it with `--roms`. If it can't find them, it says so and tells you where it looked.
 
-To run something, open a `.prg`, `.d64`, or `.g64` from the File menu, drop one on the window, or name one on the command line. That puts it in the drive. Loading it is up to you, the way it always was:
+To run something, open a `.prg`, `.t64`, `.d64`, or `.g64` from the File menu, drop one on the window, or name one on the command line. That puts it in the drive. Loading it is up to you, the way it always was:
 
 ```
 LOAD"*",8

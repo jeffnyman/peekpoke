@@ -188,6 +188,20 @@ public sealed class DriveBayTests
     }
 
     [Fact]
+    public void ATapeArchiveLoadsTheQuickWayAndIsNotADisk()
+    {
+        var bay = new DriveBay(_c64, _drive) { TrueDrive = true };
+        bay.Insert(".d64", BlankDisk);
+
+        bay.Insert(".T64", TapeArchive());
+
+        Assert.IsType<T64Image>(_c64.FileSource);
+        Assert.False(bay.HasDisk);
+        Assert.Null(_drive.Disk);
+        Assert.Throws<ArgumentException>(() => bay.Insert(".t64", Program));
+    }
+
+    [Fact]
     public void DisksCanBeWrittenToUnlessTheyAreProtected()
     {
         var bay = new DriveBay(_c64, _drive);
@@ -365,6 +379,15 @@ public sealed class DriveBayTests
     {
         var bytes = new byte[174_848];
         Array.Fill(bytes, (byte)0xAA);
+        return bytes;
+    }
+
+    // A tape archive with one slot in its directory and nothing in it.
+    private static byte[] TapeArchive()
+    {
+        var bytes = new byte[64 + 32];
+        "C64 tape image file"u8.CopyTo(bytes);
+        bytes[0x22] = 1;
         return bytes;
     }
 
