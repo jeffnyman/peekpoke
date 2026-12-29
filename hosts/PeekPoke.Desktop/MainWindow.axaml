@@ -26,6 +26,13 @@
         <MenuItem x:Name="DiskSaveAs" Header="_Save disk as..." Click="OnSaveDiskClicked" />
         <MenuItem x:Name="DiskNew" Header="_New blank disk" Click="OnNewDiskClicked" />
       </MenuItem>
+      <MenuItem Header="_Tape">
+        <MenuItem x:Name="TapePlay" Header="_Play" ToggleType="CheckBox" InputGesture="F11" Click="OnTapePlayClicked" />
+        <MenuItem x:Name="TapeStop" Header="_Stop" Click="OnTapeStopClicked" />
+        <MenuItem x:Name="TapeRewind" Header="_Rewind" Click="OnTapeRewindClicked" />
+        <Separator />
+        <MenuItem x:Name="TapeEject" Header="_Eject tape" Click="OnTapeEjectClicked" />
+      </MenuItem>
       <MenuItem Header="_Sound">
         <MenuItem x:Name="Mute" Header="_Mute" ToggleType="CheckBox" Click="OnMuteChanged" />
       </MenuItem>
@@ -44,6 +51,11 @@
     </Menu>
     <DockPanel DockPanel.Dock="Bottom">
       <TextBlock x:Name="DriveLight"
+                 DockPanel.Dock="Right"
+                 IsVisible="False"
+                 Margin="8,4"
+                 FontSize="12" />
+      <TextBlock x:Name="TapeLight"
                  DockPanel.Dock="Right"
                  IsVisible="False"
                  Margin="8,4"

@@ -52,6 +52,9 @@ public partial class MainWindow : Window
     private readonly int[] _pixels = new int[VicII.FrameWidth * VicII.FrameHeight];
     private readonly HeldKeys _keys = new();
     private readonly DriveBay? _bay;
+    private readonly TapeDeck? _tape;
+    private string? _tapeShows;
+    private bool _tapeMoves;
     private int _lightShows = -1;
     private string? _diskName;
     private bool _changesShown;
@@ -83,12 +86,14 @@ public partial class MainWindow : Window
 
         _c64 = new Commodore64(roms);
         _bay = new DriveBay(_c64, RomFinder.FindDrive(options.RomDirectory));
+        _tape = new TapeDeck(_c64.Datasette);
+        ShowTape();
         DriveTrue.IsEnabled = _bay.HasTrueDrive;
         DiskProtected.IsEnabled = _bay.HasTrueDrive;
         DiskSaveAs.IsEnabled = _bay.HasTrueDrive;
         DiskNew.IsEnabled = _bay.HasTrueDrive;
         Picture.Source = _bitmap;
-        Status.Text = "Nothing in the drive. Open a .prg, a .d64, or a .crt cartridge, or drop one on the window.";
+        Status.Text = "Nothing in the drive. Open a .prg, a .d64, a .tap, or a .crt cartridge, or drop one on the window.";
 
         _speakers = SdlAudioOutput.TryOpen(_c64.Sid.SampleRate, out var noSound);
         _sound = new Sound(_speakers);
@@ -141,6 +146,15 @@ public partial class MainWindow : Window
         if (_c64 is not null && e.PhysicalKey == PhysicalKey.F12 && e.KeyModifiers == KeyModifiers.None)
         {
             SwapJoystickPort();
+            e.Handled = true;
+            return;
+        }
+
+        // Nor is F11, so that one is the PLAY button, since the KERNAL
+        // stops and waits for it in the middle of a LOAD.
+        if (_c64 is not null && e.PhysicalKey == PhysicalKey.F11 && e.KeyModifiers == KeyModifiers.None)
+        {
+            PressPlayOrStop();
             e.Handled = true;
             return;
         }
@@ -365,6 +379,82 @@ public partial class MainWindow : Window
         DriveLight.Foreground = drive.LedOn ? Brushes.Red : Brushes.Gray;
     }
 
+    private void OnTapePlayClicked(object? sender, RoutedEventArgs e) => PressPlayOrStop();
+
+    private void PressPlayOrStop()
+    {
+        if (_tape is null)
+        {
+            return;
+        }
+
+        _tape.PlayOrStop();
+        ShowTape();
+        Status.Text = !_tape.HasTape
+            ? "There's no tape in the deck. Open a .tap first."
+            : _tape.Playing
+                ? "PLAY is down. The tape moves whenever the C64 runs the motor."
+                : "The tape is stopped.";
+    }
+
+    private void OnTapeStopClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_tape is null)
+        {
+            return;
+        }
+
+        _tape.Stop();
+        ShowTape();
+        Status.Text = "The tape is stopped.";
+    }
+
+    private void OnTapeRewindClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_tape is null)
+        {
+            return;
+        }
+
+        _tape.Rewind();
+        ShowTape();
+        Status.Text = "The tape is rewound.";
+    }
+
+    private void OnTapeEjectClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_tape is null)
+        {
+            return;
+        }
+
+        _tape.Eject();
+        ShowTape();
+        Status.Text = "Nothing in the tape deck.";
+    }
+
+    // The deck's buttons, and a counter of sorts at the bottom of the
+    // window, lit while the tape is actually moving.
+    private void ShowTape()
+    {
+        TapePlay.IsChecked = _tape!.Playing;
+        TapePlay.IsEnabled = _tape.HasTape;
+        TapeStop.IsEnabled = _tape.HasTape;
+        TapeRewind.IsEnabled = _tape.HasTape;
+        TapeEject.IsEnabled = _tape.HasTape;
+        TapeLight.IsVisible = _tape.HasTape;
+
+        if (_tape.Shows == _tapeShows && _tape.Moving == _tapeMoves)
+        {
+            return;
+        }
+
+        _tapeShows = _tape.Shows;
+        _tapeMoves = _tape.Moving;
+        TapeLight.Text = _tapeShows;
+        TapeLight.Foreground = _tapeMoves ? Brushes.LimeGreen : Brushes.Gray;
+    }
+
     private void OnMuteChanged(object? sender, RoutedEventArgs e)
     {
         if (_sound is not null)
@@ -414,6 +504,7 @@ public partial class MainWindow : Window
             ShowFrame();
             ShowDriveLight();
             ShowDiskChanges();
+            ShowTape();
         }
 
         RequestAnimationFrame(OnAnimationFrame);
@@ -482,11 +573,11 @@ public partial class MainWindow : Window
 
         var picked = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
         {
-            Title = "Open a program, a disk image, or a cartridge",
+            Title = "Open a program, a disk image, a tape, or a cartridge",
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("C64 programs, disks, and cartridges") { Patterns = ["*.prg", "*.t64", "*.d64", "*.g64", "*.crt"] },
+                new FilePickerFileType("C64 programs, disks, tapes, and cartridges") { Patterns = ["*.prg", "*.t64", "*.d64", "*.g64", "*.tap", "*.crt"] },
                 FilePickerFileTypes.All,
             ],
         });
@@ -548,6 +639,12 @@ public partial class MainWindow : Window
             return;
         }
 
+        if (Path.GetExtension(path).Equals(".tap", StringComparison.OrdinalIgnoreCase))
+        {
+            PutInDeck(path, name);
+            return;
+        }
+
         try
         {
             _bay!.Insert(Path.GetExtension(path), File.ReadAllBytes(path));
@@ -565,6 +662,24 @@ public partial class MainWindow : Window
         Status.Text = _keys.Symbolic
             ? $"{name} is in the drive. Type LOAD\"*\",8 and then RUN."
             : $"{name} is in the drive. Type LOAD\"*\",8 and then RUN. The quote is Shift+2 and the asterisk is the ] key.";
+    }
+
+    // Puts a tape in the cassette deck. The drive keeps whatever it has.
+    private void PutInDeck(string path, string name)
+    {
+        try
+        {
+            _tape!.Insert(File.ReadAllBytes(path));
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            Status.Text = $"Couldn't open {name}. {error.Message}";
+            return;
+        }
+
+        ShowTape();
+        Title = $"PeekPoke - {name}";
+        Status.Text = $"{name} is in the tape deck. Type LOAD, and when it says PRESS PLAY ON TAPE, press F11.";
     }
 
     // Plugs a cartridge in. That's done with the power off on a real
