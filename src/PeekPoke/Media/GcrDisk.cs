@@ -24,7 +24,14 @@ namespace PeekPoke.Media;
 /// A disk can be made from a <c>.d64</c>, which lays it out the way a
 /// freshly formatted disk would be, or read from a <c>.g64</c>, which is a
 /// copy of the stream itself and so can hold disks that break the rules.
-/// This reads disks. It doesn't change them yet.
+/// A blank one can be made too, for the drive to format.
+/// </para>
+/// <para>
+/// A drive can write to a disk as well as read it, one bit at a time, the
+/// same way the bits come off. A disk made from an image starts out
+/// write-protected, as if it had a sticker over its notch, so nothing
+/// changes it by accident: clear <see cref="WriteProtected"/> to let the
+/// drive at it.
 /// </para>
 /// </remarks>
 public sealed class GcrDisk
@@ -49,6 +56,19 @@ public sealed class GcrDisk
 
     private readonly byte[][] _tracks = new byte[HalfTracks][];
     private readonly int[] _speeds = new int[HalfTracks];
+
+    /// <summary>
+    /// Whether the notch in the disk's sleeve is covered, which tells the
+    /// drive to leave the disk alone. True for a disk made from an image
+    /// until it's cleared, and false for a blank one.
+    /// </summary>
+    public bool WriteProtected { get; set; } = true;
+
+    /// <summary>
+    /// Whether a drive has written anything to the disk since it was made,
+    /// or since this was last set back to false.
+    /// </summary>
+    public bool Changed { get; set; }
 
     private GcrDisk()
     {
@@ -82,6 +102,13 @@ public sealed class GcrDisk
     /// <param name="speedZone">The speed zone, 0 to 3.</param>
     /// <returns>The length of a track in bytes.</returns>
     public static int TrackLength(int speedZone) => 200_000 / (32 - (2 * (speedZone & 3)));
+
+    /// <summary>
+    /// Makes a disk straight out of the box: nothing on it anywhere, not
+    /// even formatting, and no sticker over the notch.
+    /// </summary>
+    /// <returns>The disk.</returns>
+    public static GcrDisk Blank() => new() { WriteProtected = false };
 
     /// <summary>Lays out a disk image the way a freshly formatted disk holds it.</summary>
     /// <param name="image">The disk image.</param>
@@ -227,6 +254,114 @@ public sealed class GcrDisk
         return _tracks[halfTrack];
     }
 
+    /// <summary>
+    /// Turns the disk back into a <c>.d64</c> by reading every sector off
+    /// it the way the drive would.
+    /// </summary>
+    /// <returns>The bytes of the file.</returns>
+    /// <remarks>
+    /// The image has 35 tracks, or 40 or 42 if anything readable sits
+    /// past track 35. A sector that can't be read comes out as zeros, and
+    /// then the image gets the optional table on the end, one byte for
+    /// every sector, that says which ones were bad: 1 for a good sector
+    /// and 2 for one that couldn't be found. A <c>.d64</c> holds only
+    /// what the sectors hold, so a disk that breaks the rules on purpose
+    /// loses whatever made it special. Use <see cref="ToG64"/> for those.
+    /// </remarks>
+    public byte[] ToD64()
+    {
+        var tracks = 35;
+        for (var track = HalfTracks / 2; track > 35; track--)
+        {
+            if (Enumerable.Range(0, D64Image.SectorsOnTrack(track)).Any(sector => ReadSector(track, sector) is not null))
+            {
+                tracks = track <= 40 ? 40 : 42;
+                break;
+            }
+        }
+
+        var sectors = new List<byte[]?>();
+        for (var track = 1; track <= tracks; track++)
+        {
+            for (var sector = 0; sector < D64Image.SectorsOnTrack(track); sector++)
+            {
+                sectors.Add(ReadSector(track, sector));
+            }
+        }
+
+        var damaged = sectors.Contains(null);
+        var image = new byte[sectors.Count * (damaged ? 257 : 256)];
+        for (var index = 0; index < sectors.Count; index++)
+        {
+            sectors[index]?.CopyTo(image, index * 256);
+            if (damaged)
+            {
+                image[(sectors.Count * 256) + index] = (byte)(sectors[index] is null ? 2 : 1);
+            }
+        }
+
+        return image;
+    }
+
+    /// <summary>
+    /// Writes the disk out as a <c>.g64</c>: every track's stream of bits
+    /// just as it is, with its speed.
+    /// </summary>
+    /// <returns>The bytes of the file.</returns>
+    public byte[] ToG64()
+    {
+        // The usual figure for the longest track, raised if this disk
+        // has a longer one.
+        var longest = Math.Max(7928, _tracks.Max(track => track.Length));
+        var written = _tracks.Count(track => track.Length > 0);
+        var image = new byte[12 + (HalfTracks * 8) + (written * (longest + 2))];
+        G64Signature.CopyTo(image, 0);
+        image[9] = HalfTracks;
+        BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(10), (ushort)longest);
+
+        var at = 12 + (HalfTracks * 8);
+        for (var halfTrack = 0; halfTrack < HalfTracks; halfTrack++)
+        {
+            BinaryPrimitives.WriteUInt32LittleEndian(
+                image.AsSpan(12 + (HalfTracks * 4) + (halfTrack * 4)), (uint)_speeds[halfTrack]);
+            var track = _tracks[halfTrack];
+            if (track.Length == 0)
+            {
+                continue;
+            }
+
+            BinaryPrimitives.WriteUInt32LittleEndian(image.AsSpan(12 + (halfTrack * 4)), (uint)at);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(at), (ushort)track.Length);
+            track.CopyTo(image, at + 2);
+            at += longest + 2;
+        }
+
+        return image;
+    }
+
+    // Makes sure there's a track under the head to write on. A position
+    // that was never written gets a track of zeros as long as one turn of
+    // the disk holds at the speed the drive is writing at.
+    internal int TrackBitsForWriting(int halfTrack, int speedZone)
+    {
+        if (_tracks[halfTrack].Length == 0)
+        {
+            _tracks[halfTrack] = new byte[TrackLength(speedZone)];
+            _speeds[halfTrack] = speedZone & 3;
+        }
+
+        return _tracks[halfTrack].Length * 8;
+    }
+
+    // Records one bit. The position has to be on the track.
+    internal void WriteBit(int halfTrack, int position, int bit)
+    {
+        var mask = (byte)(0x80 >> (position & 7));
+        ref var cell = ref _tracks[halfTrack][position >> 3];
+        cell = bit != 0 ? (byte)(cell | mask) : (byte)(cell & ~mask);
+        Changed = true;
+    }
+
     /// <summary>The recording speed of the track at a head position.</summary>
     /// <param name="halfTrack">The head position, 0 to 83.</param>
     /// <returns>The speed zone, 0 to 3.</returns>
@@ -263,7 +398,12 @@ public sealed class GcrDisk
         }
 
         Span<byte> header = stackalloc byte[8];
-        Span<byte> block = stackalloc byte[260];
+
+        // The mark, the 256 bytes, and the checksum. Two filler bytes
+        // follow on the disk, there because the drive lets go of the
+        // head before the last byte is all the way out, so what's in
+        // them is anybody's guess and nothing reads them.
+        Span<byte> block = stackalloc byte[258];
 
         // Twice around is enough to meet every sync mark from the front,
         // even one the start of the array cuts in half.
