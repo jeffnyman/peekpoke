@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Input;
 using Avalonia.Interactivity;
+using Avalonia.Media;
 using Avalonia.Media.Imaging;
 using Avalonia.Platform;
 using Avalonia.Platform.Storage;
@@ -50,6 +51,8 @@ public partial class MainWindow : Window
 
     private readonly int[] _pixels = new int[VicII.FrameWidth * VicII.FrameHeight];
     private readonly HeldKeys _keys = new();
+    private readonly DriveBay? _bay;
+    private int _lightShows = -1;
     private readonly SdlAudioOutput? _speakers;
     private readonly Sound? _sound;
     private readonly SdlControllers? _controllers;
@@ -77,6 +80,8 @@ public partial class MainWindow : Window
         }
 
         _c64 = new Commodore64(roms);
+        _bay = new DriveBay(_c64, RomFinder.FindDrive(options.RomDirectory));
+        DriveTrue.IsEnabled = _bay.HasTrueDrive;
         Picture.Source = _bitmap;
         Status.Text = "Nothing in the drive. Open a .prg, a .d64, or a .crt cartridge, or drop one on the window.";
 
@@ -211,6 +216,50 @@ public partial class MainWindow : Window
         UpdateInputs();
     }
 
+    private void OnDriveChanged(object? sender, RoutedEventArgs e)
+    {
+        if (_bay is null)
+        {
+            return;
+        }
+
+        _bay.TrueDrive = ReferenceEquals(sender, DriveTrue);
+        ShowDrive();
+        Status.Text = _bay.TrueDrive
+            ? "The true 1541 is on. Loading takes as long as it really did. Give the drive a couple of seconds to start."
+            : _bay.NeedsTrueDrive
+                ? "Quick loading is on, but the disk in the drive is a .g64, which only the true 1541 can read."
+                : "Quick loading is on. Files load at once.";
+    }
+
+    private void ShowDrive()
+    {
+        DriveQuick.IsChecked = !_bay!.TrueDrive;
+        DriveTrue.IsChecked = _bay.TrueDrive;
+        DriveLight.IsVisible = _bay.TrueDrive;
+        _lightShows = -1;
+    }
+
+    // The light on the front of the drive and the track the head is
+    // over, which is all a 1541 ever tells anyone about what it's up to.
+    private void ShowDriveLight()
+    {
+        if (_c64!.Drive is not { } drive)
+        {
+            return;
+        }
+
+        var shows = (drive.HalfTrack << 1) | (drive.LedOn ? 1 : 0);
+        if (shows == _lightShows)
+        {
+            return;
+        }
+
+        _lightShows = shows;
+        DriveLight.Text = $"● track {(drive.HalfTrack / 2) + 1}";
+        DriveLight.Foreground = drive.LedOn ? Brushes.Red : Brushes.Gray;
+    }
+
     private void OnMuteChanged(object? sender, RoutedEventArgs e)
     {
         if (_sound is not null)
@@ -258,6 +307,7 @@ public partial class MainWindow : Window
         if (drawn)
         {
             ShowFrame();
+            ShowDriveLight();
         }
 
         RequestAnimationFrame(OnAnimationFrame);
@@ -330,7 +380,7 @@ public partial class MainWindow : Window
             AllowMultiple = false,
             FileTypeFilter =
             [
-                new FilePickerFileType("C64 programs, disks, and cartridges") { Patterns = ["*.prg", "*.d64", "*.crt"] },
+                new FilePickerFileType("C64 programs, disks, and cartridges") { Patterns = ["*.prg", "*.d64", "*.g64", "*.crt"] },
                 FilePickerFileTypes.All,
             ],
         });
@@ -356,7 +406,7 @@ public partial class MainWindow : Window
             return;
         }
 
-        _c64.FileSource = null;
+        _bay!.Eject();
         Title = "PeekPoke";
         Status.Text = "Nothing in the drive.";
     }
@@ -392,22 +442,21 @@ public partial class MainWindow : Window
 
         try
         {
-            var bytes = File.ReadAllBytes(path);
-            _c64!.FileSource = Path.GetExtension(path).Equals(".d64", StringComparison.OrdinalIgnoreCase)
-                ? D64Image.Parse(bytes)
-                : new SingleFileSource(PrgFile.Parse(bytes));
+            _bay!.Insert(Path.GetExtension(path), File.ReadAllBytes(path));
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
             Status.Text = $"Couldn't open {name}. {error.Message}";
             return;
         }
 
+        ShowDrive();
         Title = $"PeekPoke - {name}";
         Status.Text = _keys.Symbolic
             ? $"{name} is in the drive. Type LOAD\"*\",8 and then RUN."
             : $"{name} is in the drive. Type LOAD\"*\",8 and then RUN. The quote is Shift+2 and the asterisk is the ] key.";
     }
+
     // Plugs a cartridge in. That's done with the power off on a real
     // machine, so this resets it, and the cartridge starts by itself.
     private void PlugIn(string path, string name)

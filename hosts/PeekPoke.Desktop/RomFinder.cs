@@ -1,4 +1,5 @@
 using PeekPoke.Machines.C64;
+using PeekPoke.Peripherals;
 using PeekPoke.Roms;
 
 namespace PeekPoke.Desktop;
@@ -51,6 +52,29 @@ internal static class RomFinder
             + Environment.NewLine + Environment.NewLine
             + "Looked in:" + Environment.NewLine
             + string.Join(Environment.NewLine, tried.Select(directory => "  " + directory));
+        return null;
+    }
+
+    /// <summary>
+    /// Looks in the same places for the 1541 disk drive's ROM, which is
+    /// only needed for the true drive.
+    /// </summary>
+    /// <param name="fromCommandLine">The directory named on the command line, if any.</param>
+    /// <returns>A drive, or nothing if its ROM isn't to be found.</returns>
+    public static Drive1541? FindDrive(string? fromCommandLine)
+    {
+        foreach (var directory in Candidates(fromCommandLine))
+        {
+            try
+            {
+                return Drive1541.Load(new DirectoryRomProvider(directory));
+            }
+            catch (Exception error) when (error is RomNotFoundException or ArgumentException)
+            {
+                // Not here, or not the right size. Keep looking.
+            }
+        }
+
         return null;
     }
 

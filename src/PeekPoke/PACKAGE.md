@@ -67,10 +67,21 @@ c64.Cartridge = Cartridge.FromCrt(CrtFile.Parse(File.ReadAllBytes("game.crt")));
 c64.Reset();
 ```
 
+Loading that way is instant, because no drive is involved: the machine catches the C64 asking for a file and hands it over. Software that talks to the drive itself, such as a fast loader, needs the real thing, and that's here too. It wants the 1541's own ROM, and it's as slow as a 1541 was.
+
+```csharp
+// A whole 1541 on the serial bus, running its own program.
+var drive = Drive1541.Load(new DirectoryRomProvider("roms"));
+drive.Disk = GcrDisk.FromD64(D64Image.Parse(File.ReadAllBytes("disk.d64")));
+
+c64.FileSource = null;
+c64.Drive = drive;
+```
+
 ## What's in it, and what isn't
 
-In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg` and `.d64` loading, and `.crt` cartridges of the common kinds.
+In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg` and `.d64` loading, `.crt` cartridges of the common kinds, and a true 1541 disk drive that reads `.d64` and `.g64` disks.
 
-Not yet: a true disk drive (so no fast loaders and no saving), tape, NTSC, and the Commodore 128.
+Not yet: writing to disk, tape, NTSC, and the Commodore 128.
 
 The source, the tests, and a small desktop app that puts all of this in a window are at https://github.com/jeffnyman/peekpoke.
