@@ -63,6 +63,36 @@ public sealed class KernalLoadTrapTests
         Assert.Equal(0, c64.Memory.Ram[ResultFlags] & 0x01);
     }
 
+    // A program that unpacks itself when it starts often finds its own
+    // end by looking where the KERNAL left it rather than asking.
+    [Theory]
+    [InlineData(1, false, 0x6004)]
+    [InlineData(0, false, CallerAddress + 4)]
+    [InlineData(1, true, 0x6004)]
+    public void TheAddressPastTheEndIsLeftWhereTheKernalLeavesIt(byte secondaryAddress, bool verify, int expectedEnd)
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress, verify: verify);
+        c64.FileSource = new SingleFileSource(Program);
+
+        c64.Run(200);
+
+        Assert.Equal(expectedEnd, c64.Memory.Ram[0xAE] | (c64.Memory.Ram[0xAF] << 8));
+    }
+
+    [Fact]
+    public void AFileThatIsNotFoundLeavesTheEndAddressAlone()
+    {
+        var c64 = MachineThatLoads(device: 8, secondaryAddress: 1);
+        c64.FileSource = new RecordingSource(null);
+        c64.Memory.Ram[0xAE] = 0x34;
+        c64.Memory.Ram[0xAF] = 0x12;
+
+        c64.Run(200);
+
+        Assert.Equal(1, c64.Memory.Ram[Finished]);
+        Assert.Equal(0x1234, c64.Memory.Ram[0xAE] | (c64.Memory.Ram[0xAF] << 8));
+    }
+
     [Fact]
     public void SourceIsAskedForTheNameTheProgramGave()
     {

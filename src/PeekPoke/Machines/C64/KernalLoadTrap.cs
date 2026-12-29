@@ -25,9 +25,17 @@ namespace PeekPoke.Machines.C64;
 /// load, which gets the right answer however they were set.
 /// </para>
 /// <para>
-/// That makes those five locations, along with the LOAD entry point, the
-/// whole of what this needs from a KERNAL. It never looks at the KERNAL's
-/// code or at any other address inside the ROM.
+/// A load leaves something behind in the same way. The address just past
+/// the last byte loaded comes back in X and Y, and the KERNAL also leaves
+/// it at $AE/$AF, another of those published places. Programs that unpack
+/// themselves when they start often pick it up from there to find out
+/// where they end, so this puts it there too.
+/// </para>
+/// <para>
+/// That makes those locations ($B7, $B9, $BA and $BB/$BC read, $AE/$AF
+/// written), along with the LOAD entry point, the whole of what this needs
+/// from a KERNAL. It never looks at the KERNAL's code or at any other
+/// address inside the ROM.
 /// </para>
 /// </remarks>
 internal sealed class KernalLoadTrap
@@ -39,6 +47,9 @@ internal sealed class KernalLoadTrap
     private const int SecondaryAddress = 0xB9;
     private const int Device = 0xBA;
     private const int NameAddress = 0xBB;
+
+    // Where the KERNAL leaves the address just past the end of a load.
+    private const int EndAddress = 0xAE;
 
     private const byte DiskDevice = 8;
     private const byte FileNotFound = 4;
@@ -110,10 +121,12 @@ internal sealed class KernalLoadTrap
         }
 
         // Success is carry clear, with X and Y pointing just past the last
-        // byte loaded.
+        // byte loaded, and the same address left in memory.
         var end = (ushort)(start + file.Data.Length);
         _cpu.X = (byte)end;
         _cpu.Y = (byte)(end >> 8);
+        _memory.Ram[EndAddress] = (byte)end;
+        _memory.Ram[EndAddress + 1] = (byte)(end >> 8);
         _cpu.P &= unchecked((byte)~CarryFlag);
         ReturnToCaller();
     }
