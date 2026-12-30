@@ -57,6 +57,8 @@ public partial class MainWindow : Window
     private string? _tapeShows;
     private bool _tapeMoves;
     private bool _tapeUnasked;
+    private bool _tapeChangesShown;
+    private string? _tapeName;
     private int _lightShows = -1;
     private string? _diskName;
     private bool _changesShown;
@@ -408,10 +410,100 @@ public partial class MainWindow : Window
         Status.Text = !_tape.HasTape
             ? "There's no tape in the deck. Open a .tap first."
             : !_tape.Playing
-                ? "The tape is stopped."
+                ? StoppedText()
                 : _tapeUnasked
                     ? "PLAY is down, but the C64 isn't loading, so the tape is running past unread. Press F11 to stop, rewind from the Tape menu, type LOAD, and press F11 when it asks."
                     : "PLAY is down. The tape moves whenever the C64 runs the motor, which it does during a LOAD.";
+    }
+
+    // What's recorded only reaches the tape when RECORD comes up, so
+    // stopping is the moment to say it needs saving.
+    private string StoppedText() => _tape!.HasChanges
+        ? "The tape is stopped. There's a recording on it that isn't saved yet: pick Save tape as from the Tape menu."
+        : "The tape is stopped.";
+
+    private void OnTapeRecordClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_tape is null)
+        {
+            return;
+        }
+
+        if (_tape.Recording)
+        {
+            _tape.Stop();
+            _tapeUnasked = false;
+            ShowTape();
+            Status.Text = StoppedText();
+            return;
+        }
+
+        // The same goes for RECORD as for PLAY: outside of a SAVE the
+        // tape just runs, and here it's being wiped as it goes.
+        var asked = TapeDeck.AskedForRecord(_c64!.Memory.Ram);
+        _tape.Record();
+        _tapeUnasked = _tape.Recording && !asked;
+        ShowTape();
+        Status.Text = !_tape.Recording
+            ? "There's no tape in the deck. Pick New blank tape from the Tape menu first."
+            : _tapeUnasked
+                ? "RECORD is down, but the C64 isn't saving, so the tape is being wiped with nothing going onto it. Pick Stop, type SAVE\"NAME\", and pick Record when it asks."
+                : "RECORD and PLAY are down. The C64 is writing to the tape.";
+    }
+
+    private void OnNewTapeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_tape is null)
+        {
+            return;
+        }
+
+        _tape.InsertBlank();
+        _tapeUnasked = false;
+        _tapeName = "new tape";
+        _tapeChangesShown = false;
+        ShowTape();
+        Status.Text = "A blank tape is in the deck. Type SAVE\"NAME\" and press Enter. Then, when the screen says PRESS RECORD & PLAY ON TAPE, pick Record from the Tape menu.";
+    }
+
+    private async void OnSaveTapeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_tape is null || !_tape.HasTape)
+        {
+            Status.Text = "There's no tape in the deck to save.";
+            return;
+        }
+
+        var picked = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save the tape in the deck",
+            SuggestedFileName = Path.ChangeExtension(_tapeName ?? "tape", ".tap"),
+            DefaultExtension = "tap",
+            ShowOverwritePrompt = true,
+            FileTypeChoices = [new FilePickerFileType("Tape image") { Patterns = ["*.tap"] }],
+        });
+
+        if (picked?.TryGetLocalPath() is not { } path)
+        {
+            return;
+        }
+
+        var name = Path.GetFileName(path);
+        try
+        {
+            File.WriteAllBytes(path, _tape.TapeBytes());
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Status.Text = $"Couldn't save {name}. {error.Message}";
+            return;
+        }
+
+        _tape.MarkSaved();
+        _tapeName = name;
+        _tapeChangesShown = false;
+        ShowTape();
+        Status.Text = $"Saved the tape as {name}.";
     }
 
     private void OnTapeStopClicked(object? sender, RoutedEventArgs e)
@@ -424,7 +516,7 @@ public partial class MainWindow : Window
         _tape.Stop();
         _tapeUnasked = false;
         ShowTape();
-        Status.Text = "The tape is stopped.";
+        Status.Text = StoppedText();
     }
 
     private void OnTapeRewindClicked(object? sender, RoutedEventArgs e)
@@ -449,6 +541,8 @@ public partial class MainWindow : Window
 
         _tape.Eject();
         _tapeUnasked = false;
+        _tapeName = null;
+        _tapeChangesShown = false;
         ShowTape();
         Status.Text = "Nothing in the tape deck.";
     }
@@ -457,8 +551,11 @@ public partial class MainWindow : Window
     // window, lit while the tape is actually moving.
     private void ShowTape()
     {
-        TapePlay.IsChecked = _tape!.Playing;
+        TapePlay.IsChecked = _tape!.Playing && !_tape.Recording;
         TapePlay.IsEnabled = _tape.HasTape;
+        TapeRecord.IsChecked = _tape.Recording;
+        TapeRecord.IsEnabled = _tape.HasTape;
+        TapeSaveAs.IsEnabled = _tape.HasTape;
         TapeStop.IsEnabled = _tape.HasTape;
         TapeRewind.IsEnabled = _tape.HasTape;
         TapeEject.IsEnabled = _tape.HasTape;
@@ -473,15 +570,30 @@ public partial class MainWindow : Window
         // the screen goes blank for a good while. So say what's going on.
         if (_tape.Moving != _tapeMoves && _tape.Playing && !_tapeUnasked)
         {
-            Status.Text = _tape.Moving
-                ? "The tape is running. The C64 blanks its screen while it reads tape, so a blank screen is a good sign."
-                : "The tape has stopped. If the screen says READY., type RUN, and leave PLAY down.";
+            Status.Text = _tape.Recording
+                ? _tape.Moving
+                    ? "Recording. The C64 blanks its screen while it writes to tape, so a blank screen is a good sign."
+                    : "The tape has stopped. If the screen says READY., the save is done: pick Stop, then Save tape as, from the Tape menu."
+                : _tape.Moving
+                    ? "The tape is running. The C64 blanks its screen while it reads tape, so a blank screen is a good sign."
+                    : "The tape has stopped. If the screen says READY., type RUN, and leave PLAY down.";
+        }
+
+        // What's recorded is only in memory until it's saved, so say so
+        // once, when a recording first lands on the tape.
+        if (_tape.HasChanges != _tapeChangesShown)
+        {
+            _tapeChangesShown = _tape.HasChanges;
+            if (_tapeChangesShown)
+            {
+                Status.Text = "There's a new recording on the tape. To keep it, pick Save tape as from the Tape menu.";
+            }
         }
 
         _tapeShows = _tape.Shows;
         _tapeMoves = _tape.Moving;
         TapeLight.Text = _tapeShows;
-        TapeLight.Foreground = _tapeMoves ? Brushes.LimeGreen : Brushes.Gray;
+        TapeLight.Foreground = !_tapeMoves ? Brushes.Gray : _tape.Recording ? Brushes.Red : Brushes.LimeGreen;
     }
 
     private void OnMuteChanged(object? sender, RoutedEventArgs e)
@@ -707,6 +819,8 @@ public partial class MainWindow : Window
         }
 
         _tapeUnasked = false;
+        _tapeName = name;
+        _tapeChangesShown = false;
         ShowTape();
         Title = $"PeekPoke - {name}";
         Status.Text = $"{name} is in the tape deck. First type LOAD and press Enter. Then, when the screen says PRESS PLAY ON TAPE, press F11.";
