@@ -4,5 +4,11 @@
              RequestedThemeVariant="Dark">
   <Application.Styles>
     <FluentTheme />
+    <!-- A menu with exactly two entries comes out a row too tall: the
+         theme leaves room for a scroll arrow it never shows. None of
+         these menus is long enough to scroll, so scrolling is off. -->
+    <Style Selector="MenuItem /template/ ScrollViewer">
+      <Setter Property="VerticalScrollBarVisibility" Value="Disabled" />
+    </Style>
   </Application.Styles>
 </Application>
