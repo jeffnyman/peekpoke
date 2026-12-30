@@ -34,6 +34,9 @@ public sealed class TapFile
     // than the longest pulse a byte can hold.
     private const int Overflow = 256 * CyclesPerUnit;
 
+    // The longest pulse the three bytes of a version 1 file can hold.
+    private const int LongestPulse = 0xFFFFFF;
+
     private static readonly byte[] Signature = "C64-TAPE-RAW"u8.ToArray();
 
     private readonly int[] _pulses;
@@ -52,6 +55,63 @@ public sealed class TapFile
     /// cycles from one falling edge to the next.
     /// </summary>
     public ReadOnlySpan<int> Pulses => _pulses;
+
+    /// <summary>A tape with nothing on it, for recording onto.</summary>
+    /// <returns>The tape.</returns>
+    public static TapFile Blank() => new(1, []);
+
+    /// <summary>Makes a tape from the lengths of its pulses.</summary>
+    /// <param name="pulses">Each pulse in clock cycles, from 1 to 16,777,215, which is the longest a file can hold.</param>
+    /// <returns>The tape.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">A pulse is shorter or longer than that.</exception>
+    public static TapFile FromPulses(ReadOnlySpan<int> pulses)
+    {
+        foreach (var pulse in pulses)
+        {
+            if (pulse is < 1 or > LongestPulse)
+            {
+                throw new ArgumentOutOfRangeException(
+                    nameof(pulses), pulse, $"A pulse has to be from 1 to {LongestPulse} cycles long.");
+            }
+        }
+
+        return new TapFile(1, pulses.ToArray());
+    }
+
+    /// <summary>
+    /// The tape as the bytes of a version 1 <c>.tap</c> file, whatever
+    /// version it was read from.
+    /// </summary>
+    /// <returns>The file's bytes.</returns>
+    /// <remarks>
+    /// A pulse that fits in a byte is written as one, rounded to the
+    /// nearest eight cycles, which is as fine as the format goes and is
+    /// what every other <c>.tap</c> does. A pulse too long or too short
+    /// for that is written the long way, with its exact length.
+    /// </remarks>
+    public byte[] ToBytes()
+    {
+        var data = new List<byte>(_pulses.Length);
+        foreach (var pulse in _pulses)
+        {
+            var units = (pulse + (CyclesPerUnit / 2)) / CyclesPerUnit;
+            if (units is > 0 and < 256)
+            {
+                data.Add((byte)units);
+            }
+            else
+            {
+                data.AddRange([0, (byte)pulse, (byte)(pulse >> 8), (byte)(pulse >> 16)]);
+            }
+        }
+
+        var bytes = new byte[HeaderSize + data.Count];
+        Signature.CopyTo(bytes, 0);
+        bytes[12] = 1;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(16), (uint)data.Count);
+        data.CopyTo(bytes, HeaderSize);
+        return bytes;
+    }
 
     /// <summary>Reads a tape from the raw bytes of a <c>.tap</c>.</summary>
     /// <param name="bytes">The whole file.</param>

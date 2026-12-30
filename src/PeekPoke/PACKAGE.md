@@ -110,12 +110,31 @@ c64.Datasette.Tape = TapFile.Parse(File.ReadAllBytes("game.tap"));
 c64.Datasette.Play();
 ```
 
-`Stop()` lets the button back up and `Rewind()` winds the tape back to the start. The deck plays. It doesn't record yet.
+`Stop()` lets the button back up and `Rewind()` winds the tape back to the start.
+
+The deck records, too. Put in a blank tape, and when the screen says `PRESS RECORD & PLAY ON TAPE`, do that. Whatever the C64 writes goes onto the tape, and as with disks, turning it back into a file is up to you.
+
+```csharp
+c64.Datasette.Tape = TapFile.Blank();
+
+// Type SAVE"NAME", and once the screen says PRESS RECORD & PLAY ON TAPE:
+c64.Datasette.Record();
+
+// ...later, when the screen says READY. again:
+c64.Datasette.Stop();
+if (c64.Datasette.Changed)
+{
+    File.WriteAllBytes("mine.tap", c64.Datasette.Tape.ToBytes());
+    c64.Datasette.Changed = false;
+}
+```
+
+Recording starts where the tape is and wipes everything after that point, which is cruder than real tape, so record onto a blank one or onto the end.
 
 ## What's in it, and what isn't
 
-In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg`, `.t64` and `.d64` loading, `.crt` cartridges of the common kinds, a true 1541 disk drive that reads and writes `.d64` and `.g64` disks, and a cassette deck that plays `.tap` tapes.
+In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg`, `.t64` and `.d64` loading, `.crt` cartridges of the common kinds, a true 1541 disk drive that reads and writes `.d64` and `.g64` disks, and a cassette deck that plays and records `.tap` tapes.
 
-Not yet: saving to tape, NTSC, and the Commodore 128.
+Not yet: NTSC and the Commodore 128.
 
 The source, the tests, and a small desktop app that puts all of this in a window are at https://github.com/jeffnyman/peekpoke.

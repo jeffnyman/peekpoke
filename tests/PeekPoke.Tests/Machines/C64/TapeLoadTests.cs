@@ -97,6 +97,53 @@ public sealed class TapeLoadTests
         Assert.Equal([0xA9, 0x02, 0x60], c64.Memory.Ram.Slice(0xC000, 3).ToArray());
     }
 
+    [Fact]
+    public void AProgramSavedToABlankTapeLoadsBackFromIt()
+    {
+        var c64 = Booted(TapFile.Blank().ToBytes());
+        Typist.Type(c64, "10 PRINT\"KEPT ON TAPE\"\n");
+
+        Typist.Type(c64, "SAVE\"KEEPER\"\n");
+        RunUntil(c64, () => OnScreen(c64, "PRESS RECORD & PLAY ON TAPE"));
+        c64.Datasette.Record();
+        RunUntil(c64, () => OnScreen(c64, "SAVING KEEPER") && LastPromptRow(c64) > 8);
+        c64.Datasette.Stop();
+
+        Assert.True(c64.Datasette.Changed);
+
+        // The KERNAL only ever writes three lengths of pulse, give or
+        // take a few cycles, apart from the gaps where it stops to
+        // think. The tape should hold those three and nothing in
+        // between, which it wouldn't if the pulses were being timed from
+        // the wrong edge: then they come out around $38 and $4B.
+        var tape = c64.Datasette.Tape!;
+        var odd = 0;
+        foreach (var pulse in tape.Pulses)
+        {
+            var units = pulse / 8;
+            if (units is not ((>= 0x2A and <= 0x33) or (>= 0x3E and <= 0x46) or (>= 0x52 and <= 0x5A)))
+            {
+                odd++;
+            }
+        }
+
+        Assert.True(tape.Pulses.Length > 30_000, $"Only {tape.Pulses.Length} pulses were recorded.");
+        Assert.True(odd < 10, $"{odd} of {tape.Pulses.Length} pulses weren't one of the KERNAL's three lengths.");
+
+        // Now a fresh machine, and the tape by way of a file.
+        var other = Booted(tape.ToBytes());
+        Typist.Type(other, "LOAD\n");
+        RunUntil(other, () => OnScreen(other, "PRESS PLAY ON TAPE"));
+        other.Datasette.Play();
+        RunUntil(other, () => LastPromptRow(other) > 5);
+
+        Assert.True(OnScreen(other, "FOUND KEEPER"));
+        Assert.False(OnScreen(other, "ERROR"));
+
+        Typist.Type(other, "RUN\n");
+        RunUntil(other, () => Screen.AllRows(other.Memory).Contains("KEPT ON TAPE"));
+    }
+
     private static bool OnScreen(Commodore64 c64, string text) =>
         Screen.AllRows(c64.Memory).Any(row => row.Contains(text, StringComparison.Ordinal));
 
