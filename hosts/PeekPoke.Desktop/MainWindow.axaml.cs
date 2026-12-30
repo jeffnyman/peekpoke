@@ -70,6 +70,8 @@ public partial class MainWindow : Window
     private TimeSpan _owed;
     private TimeSpan _lastTime;
     private bool _closed;
+    private bool _asking;
+    private bool _sureToClose;
 
     /// <summary>Creates the window with nothing asked for on the command line.</summary>
     public MainWindow()
@@ -128,6 +130,61 @@ public partial class MainWindow : Window
         {
             _lastTime = _clock.Elapsed;
             RequestAnimationFrame(OnAnimationFrame);
+        }
+    }
+
+    /// <inheritdoc />
+    protected override void OnClosing(WindowClosingEventArgs e)
+    {
+        // Closing the window loses whatever is only in memory, so it
+        // waits for an answer first. The window can't wait and close
+        // in one go, so it refuses this time and closes itself if the
+        // answer is yes.
+        if (!_sureToClose && _c64 is not null && HasUnsaved(disk: true, tape: true))
+        {
+            e.Cancel = true;
+            _ = AskThenCloseAsync();
+        }
+
+        base.OnClosing(e);
+    }
+
+    private async Task AskThenCloseAsync()
+    {
+        if (await OkToLoseAsync(disk: true, tape: true))
+        {
+            _sureToClose = true;
+            Close();
+        }
+    }
+
+    private bool HasUnsaved(bool disk, bool tape) =>
+        UnsavedWork.Question(disk && _bay!.HasChanges, tape && (_tape!.HasChanges || _tape.Recording)) is not null;
+
+    // Asks before a disk or tape with unsaved work on it goes. With
+    // nothing to lose it doesn't ask at all.
+    private async Task<bool> OkToLoseAsync(bool disk, bool tape)
+    {
+        var question = UnsavedWork.Question(disk && _bay!.HasChanges, tape && (_tape!.HasChanges || _tape.Recording));
+        if (question is null)
+        {
+            return true;
+        }
+
+        // One question at a time, whatever gets clicked meanwhile.
+        if (_asking)
+        {
+            return false;
+        }
+
+        _asking = true;
+        try
+        {
+            return await new ConfirmDialog(question, "Lose it and carry on", "Go back").ShowDialog<bool>(this);
+        }
+        finally
+        {
+            _asking = false;
         }
     }
 
@@ -285,9 +342,9 @@ public partial class MainWindow : Window
             : "Disks can be written to. Nothing reaches a file until you pick Save disk as from the Drive menu.";
     }
 
-    private void OnNewDiskClicked(object? sender, RoutedEventArgs e)
+    private async void OnNewDiskClicked(object? sender, RoutedEventArgs e)
     {
-        if (_bay is null)
+        if (_bay is null || !await OkToLoseAsync(disk: true, tape: false))
         {
             return;
         }
@@ -451,9 +508,9 @@ public partial class MainWindow : Window
                 : "RECORD and PLAY are down. The C64 is writing to the tape.";
     }
 
-    private void OnNewTapeClicked(object? sender, RoutedEventArgs e)
+    private async void OnNewTapeClicked(object? sender, RoutedEventArgs e)
     {
-        if (_tape is null)
+        if (_tape is null || !await OkToLoseAsync(disk: false, tape: true))
         {
             return;
         }
@@ -532,9 +589,9 @@ public partial class MainWindow : Window
         Status.Text = "The tape is rewound.";
     }
 
-    private void OnTapeEjectClicked(object? sender, RoutedEventArgs e)
+    private async void OnTapeEjectClicked(object? sender, RoutedEventArgs e)
     {
-        if (_tape is null)
+        if (_tape is null || !await OkToLoseAsync(disk: false, tape: true))
         {
             return;
         }
@@ -725,21 +782,36 @@ public partial class MainWindow : Window
 
         if (picked.Count == 1 && picked[0].TryGetLocalPath() is { } path)
         {
-            Insert(path);
+            await InsertAskingFirstAsync(path);
         }
     }
 
-    private void OnDrop(object? sender, DragEventArgs e)
+    private async void OnDrop(object? sender, DragEventArgs e)
     {
         if (e.DataTransfer.TryGetFiles() is [var first, ..] && first.TryGetLocalPath() is { } path)
+        {
+            await InsertAskingFirstAsync(path);
+        }
+    }
+
+    // A file takes the place of whatever was there before it: a tape
+    // replaces the tape, anything for the drive replaces the disk, and
+    // a cartridge replaces neither.
+    private async Task InsertAskingFirstAsync(string path)
+    {
+        var extension = Path.GetExtension(path);
+        var cartridge = extension.Equals(".crt", StringComparison.OrdinalIgnoreCase);
+        var tape = extension.Equals(".tap", StringComparison.OrdinalIgnoreCase);
+
+        if (await OkToLoseAsync(disk: !cartridge && !tape, tape: tape))
         {
             Insert(path);
         }
     }
 
-    private void OnEjectClicked(object? sender, RoutedEventArgs e)
+    private async void OnEjectClicked(object? sender, RoutedEventArgs e)
     {
-        if (_c64 is null)
+        if (_c64 is null || !await OkToLoseAsync(disk: true, tape: false))
         {
             return;
         }
