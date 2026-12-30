@@ -51,6 +51,7 @@ public partial class MainWindow : Window
 
     private readonly int[] _pixels = new int[VicII.FrameWidth * VicII.FrameHeight];
     private readonly HeldKeys _keys = new();
+    private readonly OneShotKeys _hotkeys = new();
     private readonly DriveBay? _bay;
     private readonly TapeDeck? _tape;
     private string? _tapeShows;
@@ -142,19 +143,24 @@ public partial class MainWindow : Window
     protected override void OnKeyDown(KeyEventArgs e)
     {
         // F12 isn't a key a C64 has, so it's free to be the quick way
-        // to move the joystick to the other port.
-        if (_c64 is not null && e.PhysicalKey == PhysicalKey.F12 && e.KeyModifiers == KeyModifiers.None)
+        // to move the joystick to the other port. Nor is F11, so that
+        // one is the PLAY button, since the KERNAL stops and waits for
+        // it in the middle of a LOAD. Both flip something, so a key
+        // held down long enough to repeat must only count once.
+        if (_c64 is not null && e.PhysicalKey is (PhysicalKey.F11 or PhysicalKey.F12) && e.KeyModifiers == KeyModifiers.None)
         {
-            SwapJoystickPort();
-            e.Handled = true;
-            return;
-        }
+            if (_hotkeys.Press(e.PhysicalKey))
+            {
+                if (e.PhysicalKey == PhysicalKey.F12)
+                {
+                    SwapJoystickPort();
+                }
+                else
+                {
+                    PressPlayOrStop();
+                }
+            }
 
-        // Nor is F11, so that one is the PLAY button, since the KERNAL
-        // stops and waits for it in the middle of a LOAD.
-        if (_c64 is not null && e.PhysicalKey == PhysicalKey.F11 && e.KeyModifiers == KeyModifiers.None)
-        {
-            PressPlayOrStop();
             e.Handled = true;
             return;
         }
@@ -174,6 +180,8 @@ public partial class MainWindow : Window
     /// <inheritdoc />
     protected override void OnKeyUp(KeyEventArgs e)
     {
+        _hotkeys.Release(e.PhysicalKey);
+
         if (_keys.Release(e.PhysicalKey))
         {
             UpdateInputs();
@@ -189,6 +197,7 @@ public partial class MainWindow : Window
     private void OnDeactivated(object? sender, EventArgs e)
     {
         _keys.ReleaseAll();
+        _hotkeys.ReleaseAll();
         UpdateInputs();
     }
 
@@ -393,7 +402,7 @@ public partial class MainWindow : Window
         Status.Text = !_tape.HasTape
             ? "There's no tape in the deck. Open a .tap first."
             : _tape.Playing
-                ? "PLAY is down. The tape moves whenever the C64 runs the motor."
+                ? "PLAY is down. The tape moves whenever the C64 runs the motor, which it does during a LOAD."
                 : "The tape is stopped.";
     }
 
@@ -447,6 +456,15 @@ public partial class MainWindow : Window
         if (_tape.Shows == _tapeShows && _tape.Moving == _tapeMoves)
         {
             return;
+        }
+
+        // A tape load looks like a crash to anyone who hasn't seen one:
+        // the screen goes blank for a good while. So say what's going on.
+        if (_tape.Moving != _tapeMoves && _tape.Playing)
+        {
+            Status.Text = _tape.Moving
+                ? "The tape is running. The C64 blanks its screen while it reads tape, so a blank screen is a good sign."
+                : "The tape has stopped. If the screen says READY., type RUN, and leave PLAY down.";
         }
 
         _tapeShows = _tape.Shows;
