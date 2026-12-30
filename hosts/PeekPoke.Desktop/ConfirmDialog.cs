@@ -20,6 +20,7 @@ internal sealed class ConfirmDialog : Window
         Title = "PeekPoke";
         SizeToContent = SizeToContent.WidthAndHeight;
         CanResize = false;
+        CanMinimize = false;
         ShowInTaskbar = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
 
