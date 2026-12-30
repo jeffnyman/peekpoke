@@ -28,9 +28,12 @@
       </MenuItem>
       <MenuItem Header="_Tape">
         <MenuItem x:Name="TapePlay" Header="_Play" ToggleType="CheckBox" InputGesture="F11" Click="OnTapePlayClicked" />
+        <MenuItem x:Name="TapeRecord" Header="Re_cord" ToggleType="CheckBox" Click="OnTapeRecordClicked" />
         <MenuItem x:Name="TapeStop" Header="_Stop" Click="OnTapeStopClicked" />
         <MenuItem x:Name="TapeRewind" Header="_Rewind" Click="OnTapeRewindClicked" />
         <Separator />
+        <MenuItem x:Name="TapeNew" Header="_New blank tape" Click="OnNewTapeClicked" />
+        <MenuItem x:Name="TapeSaveAs" Header="Save _tape as..." Click="OnSaveTapeClicked" />
         <MenuItem x:Name="TapeEject" Header="_Eject tape" Click="OnTapeEjectClicked" />
       </MenuItem>
       <MenuItem Header="_Sound">
