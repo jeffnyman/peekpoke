@@ -143,6 +143,39 @@ public sealed class TapeDeckTests
         Assert.Equal(0, hands.Percent);
     }
 
+    [Theory]
+    [InlineData(0x0400)]
+    [InlineData(0x04F0)]
+    [InlineData(0x07E8 - 18)]
+    public void KnowsWhenTheScreenIsAskingForPlay(int at)
+    {
+        var ram = new byte[0x10000];
+        Array.Fill(ram, (byte)32, 0x0400, 1000);
+        Assert.False(TapeDeck.AskedForPlay(ram));
+
+        Message.CopyTo(ram, at);
+
+        Assert.True(TapeDeck.AskedForPlay(ram));
+    }
+
+    [Fact]
+    public void TheMessageOnlyCountsWhenItIsOnTheScreenAndWhole()
+    {
+        var ram = new byte[0x10000];
+        Message.CopyTo(ram, 0x0300);
+        Message.CopyTo(ram, 0x07E8 - 17);
+        Message.CopyTo(ram, 0x2000);
+        Message.AsSpan(0, 17).CopyTo(ram.AsSpan(0x0500));
+
+        Assert.False(TapeDeck.AskedForPlay(ram));
+        Assert.False(TapeDeck.AskedForPlay(new byte[16]));
+    }
+
+    // PRESS PLAY ON TAPE as screen codes, worked out here from the
+    // letters: A to Z are 1 to 26 and a space is 32.
+    private static readonly byte[] Message =
+        [.. "PRESS PLAY ON TAPE".Select(letter => letter == ' ' ? (byte)32 : (byte)(letter - 'A' + 1))];
+
     // A tape of the shortest pulses there are, eight cycles each.
     private static byte[] Tape(int pulses)
     {
