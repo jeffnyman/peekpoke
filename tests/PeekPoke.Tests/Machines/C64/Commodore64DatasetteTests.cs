@@ -102,4 +102,41 @@ public sealed class Commodore64DatasetteTests
         Assert.Equal(1, c64.Datasette.Position);
         Assert.False(c64.Datasette.MotorOn);
     }
+
+    [Fact]
+    public void WhatThePortDoesToTheWriteLineIsRecorded()
+    {
+        var c64 = new Commodore64(TestRoms.Create());
+        c64.Datasette.Tape = TapFile.Blank();
+        c64.Memory.Write(PortDirection, 0x2F);
+        c64.Memory.Write(Port, 0x07);
+        c64.Datasette.Record();
+        c64.Run(10);
+
+        for (var pulse = 0; pulse < 3; pulse++)
+        {
+            c64.Memory.Write(Port, 0x0F);
+            c64.Run(200);
+            c64.Memory.Write(Port, 0x07);
+            c64.Run(184);
+        }
+
+        c64.Memory.Write(Port, 0x0F);
+        c64.Run(1);
+        c64.Datasette.Stop();
+
+        Assert.Equal([11, 384, 384, 384], c64.Datasette.Tape!.Pulses.ToArray());
+    }
+
+    [Fact]
+    public void RecordShowsOnTheSenseLineLikeAnyOtherButton()
+    {
+        var c64 = new Commodore64(TestRoms.Create());
+        c64.Datasette.Tape = TapFile.Blank();
+
+        c64.Datasette.Record();
+        c64.Tick();
+
+        Assert.Equal(0x00, c64.Memory.Read(Port) & 0x10);
+    }
 }

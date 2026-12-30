@@ -157,8 +157,8 @@ public sealed class Commodore64
     /// </summary>
     /// <remarks>
     /// Its buttons show up on the processor port's sense line, the port's
-    /// motor line runs its motor, and its read line goes to the FLAG pin
-    /// of the first CIA. Loading from tape is done by the program on the
+    /// motor line runs its motor, the port's write line is what it
+    /// records, and its read line goes to the FLAG pin of the first CIA. Loading from tape is done by the program on the
     /// machine timing those pulses, so it takes as long as it really did.
     /// </remarks>
     public Datasette Datasette { get; } = new();
@@ -281,6 +281,7 @@ public sealed class Commodore64
     {
         Memory.Port.CassetteSense = !Datasette.PlayPressed;
         Datasette.MotorOn = Memory.Port.CassetteMotor;
+        Datasette.WriteLine = Memory.Port.CassetteWrite;
         Datasette.Tick();
         Cia1.Flag = Datasette.ReadLine;
     }
