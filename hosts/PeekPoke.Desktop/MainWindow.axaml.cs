@@ -56,6 +56,7 @@ public partial class MainWindow : Window
     private readonly TapeDeck? _tape;
     private string? _tapeShows;
     private bool _tapeMoves;
+    private bool _tapeUnasked;
     private int _lightShows = -1;
     private string? _diskName;
     private bool _changesShown;
@@ -397,13 +398,20 @@ public partial class MainWindow : Window
             return;
         }
 
+        // PLAY only loads something if the C64 is in the middle of a
+        // LOAD. Otherwise the tape runs past with nothing reading it,
+        // which looks like it's working and isn't.
+        var asked = TapeDeck.AskedForPlay(_c64!.Memory.Ram);
         _tape.PlayOrStop();
+        _tapeUnasked = _tape.Playing && !asked;
         ShowTape();
         Status.Text = !_tape.HasTape
             ? "There's no tape in the deck. Open a .tap first."
-            : _tape.Playing
-                ? "PLAY is down. The tape moves whenever the C64 runs the motor, which it does during a LOAD."
-                : "The tape is stopped.";
+            : !_tape.Playing
+                ? "The tape is stopped."
+                : _tapeUnasked
+                    ? "PLAY is down, but the C64 isn't loading, so the tape is running past unread. Press F11 to stop, rewind from the Tape menu, type LOAD, and press F11 when it asks."
+                    : "PLAY is down. The tape moves whenever the C64 runs the motor, which it does during a LOAD.";
     }
 
     private void OnTapeStopClicked(object? sender, RoutedEventArgs e)
@@ -414,6 +422,7 @@ public partial class MainWindow : Window
         }
 
         _tape.Stop();
+        _tapeUnasked = false;
         ShowTape();
         Status.Text = "The tape is stopped.";
     }
@@ -426,6 +435,7 @@ public partial class MainWindow : Window
         }
 
         _tape.Rewind();
+        _tapeUnasked = false;
         ShowTape();
         Status.Text = "The tape is rewound.";
     }
@@ -438,6 +448,7 @@ public partial class MainWindow : Window
         }
 
         _tape.Eject();
+        _tapeUnasked = false;
         ShowTape();
         Status.Text = "Nothing in the tape deck.";
     }
@@ -460,7 +471,7 @@ public partial class MainWindow : Window
 
         // A tape load looks like a crash to anyone who hasn't seen one:
         // the screen goes blank for a good while. So say what's going on.
-        if (_tape.Moving != _tapeMoves && _tape.Playing)
+        if (_tape.Moving != _tapeMoves && _tape.Playing && !_tapeUnasked)
         {
             Status.Text = _tape.Moving
                 ? "The tape is running. The C64 blanks its screen while it reads tape, so a blank screen is a good sign."
@@ -695,9 +706,10 @@ public partial class MainWindow : Window
             return;
         }
 
+        _tapeUnasked = false;
         ShowTape();
         Title = $"PeekPoke - {name}";
-        Status.Text = $"{name} is in the tape deck. Type LOAD, and when it says PRESS PLAY ON TAPE, press F11.";
+        Status.Text = $"{name} is in the tape deck. First type LOAD and press Enter. Then, when the screen says PRESS PLAY ON TAPE, press F11.";
     }
 
     // Plugs a cartridge in. That's done with the power off on a real

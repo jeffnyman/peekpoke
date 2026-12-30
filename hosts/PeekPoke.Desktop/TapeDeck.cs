@@ -39,6 +39,26 @@ internal sealed class TapeDeck
     /// </summary>
     public string Shows => $"{(Playing ? "▶" : "■")} tape {Percent}%";
 
+    /// <summary>
+    /// Whether the C64 has asked for PLAY and is waiting for it, going by
+    /// what's on its screen. The KERNAL prints PRESS PLAY ON TAPE and
+    /// then does nothing else until a button goes down.
+    /// </summary>
+    /// <param name="ram">The machine's memory, with the screen at its usual place, $0400.</param>
+    /// <returns>Whether that message is on the screen.</returns>
+    /// <remarks>
+    /// This matters because PLAY at any other time doesn't load
+    /// anything. The C64 runs the motor whenever a button is down, so
+    /// the tape just winds past with nothing reading it.
+    /// </remarks>
+    public static bool AskedForPlay(ReadOnlySpan<byte> ram)
+    {
+        // PRESS PLAY ON TAPE in the codes the screen keeps characters
+        // in, where A is 1 and a space is 32.
+        ReadOnlySpan<byte> message = [16, 18, 5, 19, 19, 32, 16, 12, 1, 25, 32, 15, 14, 32, 20, 1, 16, 5];
+        return ram.Length >= 0x07E8 && ram[0x0400..0x07E8].IndexOf(message) >= 0;
+    }
+
     /// <summary>Puts a tape in, rewound, with PLAY up.</summary>
     /// <param name="bytes">The whole <c>.tap</c> file.</param>
     /// <exception cref="ArgumentException">The file isn't a C64 <c>.tap</c>.</exception>
