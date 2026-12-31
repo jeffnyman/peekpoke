@@ -5,7 +5,9 @@ namespace PeekPoke.Tests.Machines.C64;
 /// <summary>
 /// A cartridge for tests that care about where its ROM shows up: both
 /// areas are filled with one recognizable byte each, the two lines can
-/// be set at will, and it remembers what was done to its I/O pages.
+/// be set at will, and it remembers what was done to its I/O pages. It
+/// can also pull the port's DMA and IRQ lines, and hand a test the
+/// machine's side of the port every cycle.
 /// </summary>
 internal sealed class TestCartridge : Cartridge
 {
@@ -24,6 +26,14 @@ internal sealed class TestCartridge : Cartridge
     public byte? Io2Answer { get; set; }
 
     public List<string> Touched { get; } = [];
+
+    public List<string> Seen { get; } = [];
+
+    public bool PullsDma { get; set; }
+
+    public bool PullsIrq { get; set; }
+
+    public Action<IExpansionPort>? EachCycle { get; set; }
 
     public int Resets { get; private set; }
 
@@ -59,6 +69,14 @@ internal sealed class TestCartridge : Cartridge
     }
 
     public override void WriteIo2(byte offset, byte value) => Touched.Add($"write 2:{offset:X2}={value:X2}");
+
+    public override bool DmaLine => !PullsDma;
+
+    public override bool IrqLine => !PullsIrq;
+
+    public override void Tick(IExpansionPort port) => EachCycle?.Invoke(port);
+
+    public override void SeeWrite(ushort address, byte value) => Seen.Add($"{address:X4}={value:X2}");
 
     public override void Reset() => Resets++;
 }

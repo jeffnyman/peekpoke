@@ -159,16 +159,23 @@ public sealed class C64MemoryTests
         Assert.Equal(0x2F, memory.Port.Direction);
     }
 
+    // The port is inside the CPU, so a write to it never reaches the
+    // data bus. The RAM at the same address is told to store something
+    // all the same, and what it stores is whatever was on the bus
+    // already. With no video chip here to put anything there, that's
+    // the last byte the CPU moved.
     [Fact]
-    public void WritingToTheProcessorPortDoesNotTouchTheRamBehindIt()
+    public void WritingToTheProcessorPortLeavesTheRamBehindItWithWhatWasOnTheBus()
     {
         var memory = Create();
+        memory.Write(0x1000, 0x99);
 
         memory.Write(0x0000, 0x2F);
         memory.Write(0x0001, 0x37);
 
-        Assert.Equal(RamFill, memory.Ram[0x0000]);
-        Assert.Equal(RamFill, memory.Ram[0x0001]);
+        Assert.Equal(0x99, memory.Ram[0x0000]);
+        Assert.Equal(0x99, memory.Ram[0x0001]);
+        Assert.Equal(0x2F, memory.Port.Direction);
     }
 
     [Fact]

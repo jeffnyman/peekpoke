@@ -204,6 +204,7 @@ public sealed class VicII
     private readonly bool[] _spriteSecondHalfOfPair = new bool[SpriteCount];
 
     private byte _spriteFetching;
+    private byte _spriteFetchingBefore;
     private byte _spriteShowing;
     private byte _spriteShifting;
     private byte _spriteFetchComplete;
@@ -402,32 +403,54 @@ public sealed class VicII
     private bool BadLine =>
         _badLinesEnabled && _line >= FirstBadLine && _line <= LastBadLine && (_line & 0x07) == YScroll;
 
-    private bool SpriteNeedsBus
+    private bool SpriteNeedsBus => SpritesNeedBus(_spriteFetching);
+
+    // The BA line as it stands at the very start of the cycle, which is
+    // when something on the expansion port looks at it. The chip decides
+    // to start fetching a sprite partway through a cycle, and for the
+    // first sprite that's the same cycle its three cycles of notice
+    // begin in. So on the first line of that sprite the line is still
+    // high for a moment, long enough for a RAM expansion to get one
+    // more byte across. The CPU looks later in the cycle and never sees
+    // the difference.
+    internal bool BusAvailableEarly =>
+        !(BadLine && _cycle is >= FirstStolenCycle - 4 and < LastStolenCycle)
+        && !SpritesNeedBus(_spriteFetching & _spriteFetchingBefore);
+
+    // Whether the three cycles of notice are up and the chip has the
+    // CPU's half of the cycle as well as its own.
+    // Where a run of bad line fetches is followed by sprite fetches the
+    // BA line stays low throughout, but the chip isn't fetching in the
+    // cycles between, and the bus works again for those.
+    internal bool BusTaken =>
+        _cyclesBusWanted > 3
+        && ((BadLine && _cycle is >= FirstStolenCycle - 1 and < LastStolenCycle)
+            || SpritesNeedBus(_spriteFetching, notice: 3));
+
+    private bool SpritesNeedBus(int fetching, int notice = 0)
     {
-        get
+        if (fetching == 0)
         {
-            if (_spriteFetching == 0)
-            {
-                return false;
-            }
-
-            for (var sprite = 0; sprite < SpriteCount; sprite++)
-            {
-                if ((_spriteFetching & (1 << sprite)) == 0)
-                {
-                    continue;
-                }
-
-                // Three cycles of notice, then the sprite's two.
-                var first = (FirstSpriteCycle - 1 + (sprite * 2)) % CyclesPerLine;
-                if ((_cycle - first + 3 + CyclesPerLine) % CyclesPerLine < 5)
-                {
-                    return true;
-                }
-            }
-
             return false;
         }
+
+        for (var sprite = 0; sprite < SpriteCount; sprite++)
+        {
+            if ((fetching & (1 << sprite)) == 0)
+            {
+                continue;
+            }
+
+            // Three cycles of notice, then the sprite's two.
+            var first = (FirstSpriteCycle - 1 + (sprite * 2)) % CyclesPerLine;
+            var into = (_cycle - first + 3 + CyclesPerLine) % CyclesPerLine;
+            if (into >= notice && into < 5)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>Advances the chip by one CPU cycle.</summary>
@@ -442,6 +465,8 @@ public sealed class VicII
         {
             FinishCycle();
         }
+
+        _spriteFetchingBefore = _spriteFetching;
 
         if (++_cycle == CyclesPerLine)
         {

@@ -246,11 +246,26 @@ public sealed class Commodore64
         // The video chip and the first CIA share the IRQ line. Either one
         // can pull it. NMI is shared the same way, between the second CIA
         // and the RESTORE key.
-        Cpu.IrqLine = Vic.IrqLine || Cia1.InterruptLine;
+        var irq = Vic.IrqLine || Cia1.InterruptLine;
+
+        // Something on the expansion port gets a look in every cycle. It
+        // can pull the IRQ line with the others, and it can take the bus:
+        // its DMA line stops the CPU the way the video chip does, and
+        // also cuts the CPU off from the bus on the spot.
+        var cutOff = false;
+        if (Memory.Cartridge is { } cartridge)
+        {
+            cartridge.Tick(Memory.Expansion);
+            cutOff = !cartridge.DmaLine;
+            irq |= !cartridge.IrqLine;
+        }
+
+        Memory.CpuCutOff = cutOff;
+        Cpu.IrqLine = irq;
         Cpu.NmiLine = Cia2.InterruptLine || Keyboard.RestoreDown;
 
         // When the video chip needs the bus for itself, the CPU waits.
-        Cpu.RdyLine = Vic.BusAvailable;
+        Cpu.RdyLine = Vic.BusAvailable && !cutOff;
         _loadTrap.Check();
         Cpu.Tick();
         Cycles++;
