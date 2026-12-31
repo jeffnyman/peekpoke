@@ -62,6 +62,8 @@ public partial class MainWindow : Window
     private int _lightShows = -1;
     private string? _diskName;
     private bool _changesShown;
+    private string? _cartridgeName;
+    private bool _cartridgeChangesShown;
     private readonly SdlAudioOutput? _speakers;
     private readonly Sound? _sound;
     private readonly SdlControllers? _controllers;
@@ -140,7 +142,7 @@ public partial class MainWindow : Window
         // waits for an answer first. The window can't wait and close
         // in one go, so it refuses this time and closes itself if the
         // answer is yes.
-        if (!_sureToClose && _c64 is not null && HasUnsaved(disk: true, tape: true))
+        if (!_sureToClose && _c64 is not null && HasUnsaved(disk: true, tape: true, cartridge: true))
         {
             e.Cancel = true;
             _ = AskThenCloseAsync();
@@ -151,21 +153,27 @@ public partial class MainWindow : Window
 
     private async Task AskThenCloseAsync()
     {
-        if (await OkToLoseAsync(disk: true, tape: true))
+        if (await OkToLoseAsync(disk: true, tape: true, cartridge: true))
         {
             _sureToClose = true;
             Close();
         }
     }
 
-    private bool HasUnsaved(bool disk, bool tape) =>
-        UnsavedWork.Question(disk && _bay!.HasChanges, tape && (_tape!.HasChanges || _tape.Recording)) is not null;
+    private bool HasUnsaved(bool disk, bool tape, bool cartridge) => QuestionFor(disk, tape, cartridge) is not null;
 
-    // Asks before a disk or tape with unsaved work on it goes. With
-    // nothing to lose it doesn't ask at all.
-    private async Task<bool> OkToLoseAsync(bool disk, bool tape)
+    // The question for whichever of the three are both about to go and
+    // have something on them that was never saved.
+    private string? QuestionFor(bool disk, bool tape, bool cartridge) => UnsavedWork.Question(
+        disk && _bay!.HasChanges,
+        tape && (_tape!.HasChanges || _tape.Recording),
+        cartridge && _c64!.Cartridge is { Changed: true });
+
+    // Asks before a disk, tape or cartridge with unsaved work on it
+    // goes. With nothing to lose it doesn't ask at all.
+    private async Task<bool> OkToLoseAsync(bool disk, bool tape, bool cartridge = false)
     {
-        var question = UnsavedWork.Question(disk && _bay!.HasChanges, tape && (_tape!.HasChanges || _tape.Recording));
+        var question = QuestionFor(disk, tape, cartridge);
         if (question is null)
         {
             return true;
@@ -426,6 +434,83 @@ public partial class MainWindow : Window
             Title = $"PeekPoke - {_diskName ?? "disk"} (changed)";
             Status.Text = "The drive wrote to the disk. To keep the changes, pick Save disk as from the Drive menu.";
         }
+    }
+
+    // The same for a cartridge a program has written to, which so far
+    // means an EasyFlash with a new high score in it.
+    private void ShowCartridgeChanges()
+    {
+        var cartridge = _c64!.Cartridge;
+        CartridgeSaveAs.IsEnabled = cartridge is not null;
+        CartridgeUnplug.IsEnabled = cartridge is not null;
+
+        var changed = cartridge is { Changed: true };
+        if (changed == _cartridgeChangesShown)
+        {
+            return;
+        }
+
+        _cartridgeChangesShown = changed;
+        if (changed)
+        {
+            Title = $"PeekPoke - {_cartridgeName ?? "cartridge"} (changed)";
+            Status.Text = "The program wrote to the cartridge. To keep what it wrote, pick Save cartridge as from the Machine menu.";
+        }
+    }
+
+    private async void OnSaveCartridgeClicked(object? sender, RoutedEventArgs e)
+    {
+        if (_c64?.Cartridge is not { } cartridge)
+        {
+            Status.Text = "There's no cartridge plugged in to save.";
+            return;
+        }
+
+        if (cartridge.ToCrt() is not { } image)
+        {
+            Status.Text = "This cartridge is plain ROM, so nothing can have changed in it. The file it came from is still the whole of it.";
+            return;
+        }
+
+        var picked = await StorageProvider.SaveFilePickerAsync(new FilePickerSaveOptions
+        {
+            Title = "Save the cartridge that's plugged in",
+            SuggestedFileName = Path.ChangeExtension(_cartridgeName ?? "cartridge", ".crt"),
+            DefaultExtension = "crt",
+            ShowOverwritePrompt = true,
+            FileTypeChoices = [new FilePickerFileType("Cartridge image") { Patterns = ["*.crt"] }],
+        });
+
+        if (picked?.TryGetLocalPath() is not { } path)
+        {
+            return;
+        }
+
+        // The program has been running while the file dialog was up,
+        // so the image to save is the cartridge as it is now, and only
+        // if it's still the same cartridge.
+        var name = Path.GetFileName(path);
+        if (!ReferenceEquals(_c64.Cartridge, cartridge) || cartridge.ToCrt() is not { } latest)
+        {
+            Status.Text = $"Didn't save {name}: that cartridge isn't plugged in any more.";
+            return;
+        }
+
+        try
+        {
+            File.WriteAllBytes(path, latest.ToBytes());
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            Status.Text = $"Couldn't save {name}. {error.Message}";
+            return;
+        }
+
+        cartridge.Changed = false;
+        _cartridgeName = name;
+        _cartridgeChangesShown = false;
+        Title = $"PeekPoke - {name}";
+        Status.Text = $"Saved the cartridge as {name}.";
     }
 
     // The light on the front of the drive and the track the head is
@@ -702,6 +787,7 @@ public partial class MainWindow : Window
             ShowFrame();
             ShowDriveLight();
             ShowDiskChanges();
+            ShowCartridgeChanges();
             ShowTape();
         }
 
@@ -795,15 +881,15 @@ public partial class MainWindow : Window
     }
 
     // A file takes the place of whatever was there before it: a tape
-    // replaces the tape, anything for the drive replaces the disk, and
-    // a cartridge replaces neither.
+    // replaces the tape, a cartridge replaces the cartridge, and
+    // anything else is for the drive and replaces the disk.
     private async Task InsertAskingFirstAsync(string path)
     {
         var extension = Path.GetExtension(path);
         var cartridge = extension.Equals(".crt", StringComparison.OrdinalIgnoreCase);
         var tape = extension.Equals(".tap", StringComparison.OrdinalIgnoreCase);
 
-        if (await OkToLoseAsync(disk: !cartridge && !tape, tape: tape))
+        if (await OkToLoseAsync(disk: !cartridge && !tape, tape: tape, cartridge: cartridge))
         {
             Insert(path);
         }
@@ -825,14 +911,16 @@ public partial class MainWindow : Window
 
     private void OnResetClicked(object? sender, RoutedEventArgs e) => _c64?.Reset();
 
-    private void OnUnplugClicked(object? sender, RoutedEventArgs e)
+    private async void OnUnplugClicked(object? sender, RoutedEventArgs e)
     {
-        if (_c64 is null || _c64.Cartridge is null)
+        if (_c64 is null || _c64.Cartridge is null || !await OkToLoseAsync(disk: false, tape: false, cartridge: true))
         {
             return;
         }
 
         _c64.Cartridge = null;
+        _cartridgeName = null;
+        _cartridgeChangesShown = false;
         _c64.Reset();
         Title = "PeekPoke";
         Status.Text = "Cartridge unplugged.";
@@ -913,6 +1001,8 @@ public partial class MainWindow : Window
         }
 
         _c64.Reset();
+        _cartridgeName = name;
+        _cartridgeChangesShown = false;
         Title = $"PeekPoke - {name}";
         Status.Text = $"{name} is plugged in.";
     }
