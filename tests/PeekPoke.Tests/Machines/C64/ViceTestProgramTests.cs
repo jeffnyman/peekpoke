@@ -238,12 +238,15 @@ public sealed class ViceTestProgramTests
     // The collection's cartridge images that check themselves, and what
     // each should report. Two of them map out what the CPU can see with
     // an 8K and a 16K cartridge plugged in, for every setting of the
-    // processor port. The other two are the collection's own check that
-    // whatever runs it can tell a pass from a failure.
+    // processor port. The third does the same for an EasyFlash, for every
+    // setting of its control register and a few of its banks. The last
+    // two are the collection's own check that whatever runs it can tell
+    // a pass from a failure.
     private static readonly (string Name, byte Result)[] Cartridges =
     [
         ("C64/carts/8kgame.crt", 0x00),
         ("C64/carts/16kgame.crt", 0x00),
+        ("C64/carts/ef-test/ef_test.crt", 0x00),
         ("testbench/selftest/c64-pass.crt", 0x00),
         ("testbench/selftest/c64-fail.crt", 0xFF),
     ];

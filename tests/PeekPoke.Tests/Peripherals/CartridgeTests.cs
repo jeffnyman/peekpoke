@@ -281,6 +281,148 @@ public sealed class CartridgeTests
         Assert.True(cartridge.GameLine);
     }
 
+    // An EasyFlash comes out of reset with GAME low and EXROM high,
+    // which is the arrangement that puts the top of its second chip
+    // where the CPU looks for the reset vector.
+    [Fact]
+    public void EasyFlashStartsWithItsSecondChipWhereTheResetVectorIs()
+    {
+        var cartridge = EasyFlash();
+
+        Assert.False(cartridge.GameLine);
+        Assert.True(cartridge.ExromLine);
+        Assert.Equal(0xA0, cartridge.ReadRomHigh(0x1FFC));
+    }
+
+    // The control register at $DE02. Bit 1 pulls EXROM. Bit 0 pulls
+    // GAME, but only with bit 2 set; with bit 2 clear the jumper on the
+    // board holds GAME low whatever bit 0 says.
+    [Theory]
+    [InlineData(0x00, false, true)]
+    [InlineData(0x01, false, true)]
+    [InlineData(0x02, false, false)]
+    [InlineData(0x03, false, false)]
+    [InlineData(0x04, true, true)]
+    [InlineData(0x05, false, true)]
+    [InlineData(0x06, true, false)]
+    [InlineData(0x07, false, false)]
+    [InlineData(0x86, true, false)]
+    public void EasyFlashControlRegisterSetsTheTwoLines(byte written, bool gameLine, bool exromLine)
+    {
+        var cartridge = EasyFlash();
+
+        cartridge.WriteIo1(0x02, written);
+
+        Assert.Equal(gameLine, cartridge.GameLine);
+        Assert.Equal(exromLine, cartridge.ExromLine);
+    }
+
+    // One bank number chooses the bank of both chips. Only the low six
+    // bits count.
+    [Theory]
+    [InlineData(0x00, 0)]
+    [InlineData(0x07, 7)]
+    [InlineData(0x3F, 63)]
+    [InlineData(0xC5, 5)]
+    public void EasyFlashSwitchesBothChipsOnAWriteToItsBankRegister(byte written, int bank)
+    {
+        var cartridge = EasyFlash();
+
+        cartridge.WriteIo1(0x00, written);
+
+        Assert.Equal(0x40 + bank, cartridge.ReadRomLow(0x0000));
+        Assert.Equal(0xA0 + bank, cartridge.ReadRomHigh(0x0000));
+    }
+
+    [Fact]
+    public void EasyFlashRegistersRepeatThroughTheirPage()
+    {
+        var cartridge = EasyFlash();
+
+        cartridge.WriteIo1(0xF4, 0x09);
+        cartridge.WriteIo1(0xF6, 0x04);
+
+        Assert.Equal(0x49, cartridge.ReadRomLow(0x0000));
+        Assert.True(cartridge.GameLine);
+        Assert.Null(cartridge.ReadIo1(0x00));
+        Assert.Null(cartridge.ReadIo1(0x02));
+    }
+
+    [Fact]
+    public void EasyFlashHasAPageOfRamInTheSecondIoPage()
+    {
+        var cartridge = EasyFlash();
+
+        cartridge.WriteIo2(0x00, 0x12);
+        cartridge.WriteIo2(0xFF, 0x34);
+
+        Assert.Equal((byte)0x12, cartridge.ReadIo2(0x00));
+        Assert.Equal((byte)0x34, cartridge.ReadIo2(0xFF));
+        Assert.Equal((byte)0x00, cartridge.ReadIo2(0x80));
+    }
+
+    // Programs leave notes in the RAM for whatever runs after the next
+    // reset, so the RAM has to come through one.
+    [Fact]
+    public void ResetPutsAnEasyFlashBackAtItsStartButKeepsItsRam()
+    {
+        var cartridge = EasyFlash();
+        cartridge.WriteIo1(0x00, 0x05);
+        cartridge.WriteIo1(0x02, 0x07);
+        cartridge.WriteIo2(0x10, 0x99);
+
+        cartridge.Reset();
+
+        Assert.False(cartridge.GameLine);
+        Assert.True(cartridge.ExromLine);
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x0000));
+        Assert.Equal((byte)0x99, cartridge.ReadIo2(0x10));
+    }
+
+    // Images store the second chip's banks under $A000 or under $E000,
+    // depending on what made them.
+    [Fact]
+    public void EasyFlashTakesItsSecondChipFromEitherAddress()
+    {
+        var image = CrtFile.Parse(new CrtBuilder(32, exromLine: true, gameLine: false)
+            .Chip(0, 0xE000, 0x2000, 0xE0)
+            .Chip(1, 0xA000, 0x2000, 0xA1)
+            .Build());
+        var cartridge = Cartridge.FromCrt(image);
+
+        Assert.Equal(0xE0, cartridge.ReadRomHigh(0x0000));
+        cartridge.WriteIo1(0x00, 0x01);
+        Assert.Equal(0xA1, cartridge.ReadRomHigh(0x0000));
+    }
+
+    // Flash memory that was never written reads as all ones, and images
+    // leave those banks out.
+    [Fact]
+    public void EasyFlashBankThatTheImageLeftOutReadsAsAllOnes()
+    {
+        var image = CrtFile.Parse(new CrtBuilder(32, exromLine: true, gameLine: false)
+            .Chip(0, 0xA000, 0x2000, 0xA0)
+            .Build());
+        var cartridge = Cartridge.FromCrt(image);
+
+        Assert.Equal(0xFF, cartridge.ReadRomLow(0x0000));
+        cartridge.WriteIo1(0x00, 0x01);
+        Assert.Equal(0xFF, cartridge.ReadRomHigh(0x0000));
+    }
+
+    [Theory]
+    [InlineData(64, 0x8000, 0x2000)]
+    [InlineData(0, 0x8000, 0x4000)]
+    [InlineData(0, 0xC000, 0x2000)]
+    public void EasyFlashChipThatFitsNowhereIsTurnedAway(int bank, int loadAddress, int size)
+    {
+        var image = CrtFile.Parse(new CrtBuilder(32, exromLine: true, gameLine: false)
+            .Chip(bank, (ushort)loadAddress, size, 0x00)
+            .Build());
+
+        Assert.Throws<ArgumentException>(() => Cartridge.FromCrt(image));
+    }
+
     [Fact]
     public void DesignThatIsNotKnownIsTurnedAwayByNumber()
     {
@@ -294,6 +436,21 @@ public sealed class CartridgeTests
 
     private static Cartridge Plain(bool exromLine, bool gameLine, Func<CrtBuilder, CrtBuilder> chips) =>
         Cartridge.FromCrt(CrtFile.Parse(chips(new CrtBuilder(0, exromLine, gameLine)).Build()));
+
+    // An EasyFlash with all 64 banks of both chips filled: the first
+    // chip's with $40 plus the bank number, the second's with $A0 plus
+    // it.
+    private static Cartridge EasyFlash()
+    {
+        var builder = new CrtBuilder(32, exromLine: true, gameLine: false);
+        for (var bank = 0; bank < 64; bank++)
+        {
+            builder.Chip(bank, 0x8000, 0x2000, (byte)(0x40 + bank));
+            builder.Chip(bank, 0xA000, 0x2000, (byte)(0xA0 + bank));
+        }
+
+        return Cartridge.FromCrt(CrtFile.Parse(builder.Build()));
+    }
 
     // A cartridge of the given design with every bank filled with its
     // own number.
