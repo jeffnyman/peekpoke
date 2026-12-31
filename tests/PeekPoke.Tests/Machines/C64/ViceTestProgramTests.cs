@@ -519,6 +519,33 @@ public sealed class ViceTestProgramTests
     [Fact]
     public void VideoChipProgramsPass() => RunAll(Programs, budget: 40_000_000);
 
+    // The collection's EasyFlash image is one made by somebody else's
+    // tool, which makes it a fair check of the way back out: plugged in
+    // and turned into an image again, it has to have the same chips in
+    // the same order with the same contents, less the ones that are
+    // blank.
+    [Fact]
+    public void EasyFlashImageComesBackOutWithTheChipsItCameInWith()
+    {
+        var original = CrtFile.Parse(File.ReadAllBytes(TestData.Require(["vice-testprogs", "C64", "carts", "ef-test", "ef_test.crt"])));
+
+        var copy = Cartridge.FromCrt(original).ToCrt();
+
+        Assert.NotNull(copy);
+        Assert.Equal(original.HardwareType, copy.HardwareType);
+        Assert.Equal(original.Name, copy.Name);
+        var written = original.Chips.Where(chip => chip.Data.ContainsAnyExcept((byte)0xFF)).ToList();
+        Assert.NotEmpty(written);
+        Assert.Equal(written.Count, copy.Chips.Count);
+        foreach (var (was, now) in written.Zip(copy.Chips))
+        {
+            Assert.Equal(was.Bank, now.Bank);
+            Assert.Equal(was.LoadAddress, now.LoadAddress);
+            Assert.Equal(was.Kind, now.Kind);
+            Assert.True(was.Data.SequenceEqual(now.Data), $"Bank {was.Bank} at {was.LoadAddress:X4} came back different.");
+        }
+    }
+
     // Cartridge images start themselves, so there's nothing to load or
     // type: plug one in, reset, and wait for its verdict.
     [Fact]

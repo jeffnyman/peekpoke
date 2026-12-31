@@ -53,6 +53,13 @@ internal sealed class FlashChip
         Autoselect,
     }
 
+    // Whether a program has changed anything the chip holds. Whoever
+    // saves the chip's contents somewhere sets it back.
+    public bool Changed { get; set; }
+
+    // The chip's contents, a part at a time.
+    public ReadOnlySpan<byte> Contents(int address, int length) => _cells.AsSpan(address, length);
+
     // Puts bytes in without going through the commands, the way a chip
     // arrives from whoever programmed it.
     public void Fill(int address, ReadOnlySpan<byte> data) => data.CopyTo(_cells.AsSpan(address));
@@ -85,6 +92,7 @@ internal sealed class FlashChip
         switch (_state)
         {
             case State.Programming:
+                Changed = Changed || (_cells[address] & value) != _cells[address];
                 _cells[address] &= value;
                 _state = State.Reading;
                 return;
@@ -149,5 +157,10 @@ internal sealed class FlashChip
 
     public void Reset() => _state = State.Reading;
 
-    private void Erase(int start, int length) => Array.Fill(_cells, (byte)0xFF, start, length);
+    private void Erase(int start, int length)
+    {
+        var cells = _cells.AsSpan(start, length);
+        Changed = Changed || cells.ContainsAnyExcept((byte)0xFF);
+        cells.Fill(0xFF);
+    }
 }

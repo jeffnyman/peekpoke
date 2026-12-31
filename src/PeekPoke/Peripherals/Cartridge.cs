@@ -120,6 +120,29 @@ public abstract class Cartridge
     }
 
     /// <summary>
+    /// Whether a program has changed what the cartridge holds since it
+    /// was made or last saved. Only a cartridge with memory that can be
+    /// written ever says yes. After saving what <see cref="ToCrt"/>
+    /// gives, set this back to <see langword="false"/>.
+    /// </summary>
+    public virtual bool Changed
+    {
+        get => false;
+        set { }
+    }
+
+    /// <summary>
+    /// The cartridge as an image again, with whatever a program has
+    /// written into it since it was plugged in.
+    /// </summary>
+    /// <returns>
+    /// The image, or <see langword="null"/> for a cartridge that holds
+    /// nothing a program can change, where the image it was made from
+    /// is still all there is to it.
+    /// </returns>
+    public virtual CrtFile? ToCrt() => null;
+
+    /// <summary>
     /// Called when the machine is reset. The reset line runs through the
     /// expansion port, and a cartridge with logic of its own goes back
     /// to its starting state.
@@ -146,9 +169,9 @@ public abstract class Cartridge
     /// Ultimax cartridges, Simons' BASIC, Ocean, the C64 Game System,
     /// Dinamic, Magic Desk, and EasyFlash. Between them those cover
     /// most cartridge games. A program can write to an EasyFlash's
-    /// flash memory, and what it writes stays for as long as the
-    /// cartridge object does. Freezer cartridges and RAM expansions
-    /// aren't here yet.
+    /// flash memory, and <see cref="ToCrt"/> gives the cartridge back
+    /// as an image with what was written. Freezer cartridges and RAM
+    /// expansions aren't here yet.
     /// </remarks>
     public static Cartridge FromCrt(CrtFile image)
     {

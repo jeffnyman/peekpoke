@@ -70,6 +70,16 @@ c64.Cartridge = Cartridge.FromCrt(CrtFile.Parse(File.ReadAllBytes("game.crt")));
 c64.Reset();
 ```
 
+Most cartridges are plain ROM, and the file you plugged in is all there ever is to them. An EasyFlash is flash memory, which games write to for high scores and saved positions, so that one can change while it runs. The cartridge says when it has, and gives itself back as an image to save:
+
+```csharp
+if (c64.Cartridge is { Changed: true } cartridge && cartridge.ToCrt() is { } image)
+{
+    File.WriteAllBytes("game-with-scores.crt", image.ToBytes());
+    cartridge.Changed = false;
+}
+```
+
 Loading that way is instant, because no drive is involved: the machine catches the C64 asking for a file and hands it over. Software that talks to the drive itself, such as a fast loader, needs the real thing, and that's here too. It wants the 1541's own ROM, and it's as slow as a 1541 was.
 
 ```csharp
