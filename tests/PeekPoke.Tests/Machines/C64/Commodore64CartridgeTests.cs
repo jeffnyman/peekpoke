@@ -70,6 +70,38 @@ public sealed class Commodore64CartridgeTests
         Assert.InRange(c64.Cpu.PC, 0xE00B, 0xE00E);
     }
 
+    // A program storing a byte in an EasyFlash's flash memory, the way
+    // one would save a high score: from the Ultimax arrangement it
+    // gives the first chip the unlock writes and the program command,
+    // writes a 5 into a bank that was never written, and reads it back
+    // as the border color. The program itself runs from the second
+    // chip, which is no part of the conversation.
+    [Fact]
+    public void EasyFlashStoresAByteWhenAProgramGoesThroughTheCommand()
+    {
+        var rom = new byte[0x2000];
+        byte[] program =
+        [
+            0xA9, 0xAA, 0x8D, 0x55, 0x85,
+            0xA9, 0x55, 0x8D, 0xAA, 0x82,
+            0xA9, 0xA0, 0x8D, 0x55, 0x85,
+            0xA9, 0x05, 0x8D, 0x00, 0x90,
+            0xAD, 0x00, 0x90, 0x8D, 0x20, 0xD0,
+            0x4C, 0x1A, 0xE0,
+        ];
+        program.CopyTo(rom, 0);
+        rom[0x1FFC] = 0x00;
+        rom[0x1FFD] = 0xE0;
+        var image = new CrtBuilder(32, exromLine: true, gameLine: false).Chip(0, 0xA000, rom).Build();
+
+        var c64 = new Commodore64(TestRoms.Create()) { Cartridge = Cartridge.FromCrt(CrtFile.Parse(image)) };
+        c64.Reset();
+        c64.Run(200);
+
+        Assert.Equal(0x05, c64.Vic.Read(0xD020) & 0x0F);
+        Assert.Equal(0x05, c64.Cartridge!.ReadRomLow(0x1000));
+    }
+
     // The shortcut that serves files to LOAD works by watching for the
     // CPU to arrive at the KERNAL's LOAD entry. With an Ultimax
     // cartridge in, that address is the cartridge's, and whatever is

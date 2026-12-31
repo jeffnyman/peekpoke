@@ -18,8 +18,11 @@ namespace PeekPoke.Peripherals.Cartridges;
 // and the machine starts from the reset vector at the top of the second
 // chip's first bank. Bit 7 is the light on the board.
 //
-// The flash chips can't be written to yet. The image's contents are
-// what they hold.
+// The chips are flash memory, so a program can erase and rewrite them,
+// which is how games keep high scores and saved positions in the
+// cartridge. The machine only passes writes on to a cartridge in the
+// Ultimax arrangement, so that's where programs do it from, and there
+// the second chip is at $E000.
 internal sealed class EasyFlashCartridge : Cartridge
 {
     private const int BankSize = 0x2000;
@@ -29,8 +32,8 @@ internal sealed class EasyFlashCartridge : Cartridge
     private const byte ExromBit = 0x02;
     private const byte ModeBit = 0x04;
 
-    private readonly byte[]?[] _low = new byte[]?[BankCount];
-    private readonly byte[]?[] _high = new byte[]?[BankCount];
+    private readonly FlashChip _low = new();
+    private readonly FlashChip _high = new();
     private readonly byte[] _ram = new byte[0x100];
 
     private int _bank;
@@ -47,21 +50,21 @@ internal sealed class EasyFlashCartridge : Cartridge
 
             // The second chip's banks are stored under either of the two
             // addresses the machine can show them at.
-            var chips = chip.LoadAddress switch
+            var flash = chip.LoadAddress switch
             {
                 0x8000 => _low,
                 0xA000 or 0xE000 => _high,
                 _ => null,
             };
 
-            if (chips is null || chip.Bank >= BankCount || chip.Data.Length > BankSize)
+            if (flash is null || chip.Bank >= BankCount || chip.Data.Length > BankSize)
             {
                 throw new ArgumentException(
                     $"An EasyFlash has {BankCount} banks of 8K at $8000 and as many at $A000. The image has {chip.Data.Length:N0} bytes for bank {chip.Bank} at ${chip.LoadAddress:X4}.",
                     nameof(image));
             }
 
-            chips[chip.Bank] = chip.Data.ToArray();
+            flash.Fill(chip.Bank * BankSize, chip.Data);
         }
     }
 
@@ -69,9 +72,13 @@ internal sealed class EasyFlashCartridge : Cartridge
 
     public override bool ExromLine => (_control & ExromBit) == 0;
 
-    public override byte ReadRomLow(int offset) => Read(_low, offset);
+    public override byte ReadRomLow(int offset) => _low.Read(Address(offset));
 
-    public override byte ReadRomHigh(int offset) => Read(_high, offset);
+    public override byte ReadRomHigh(int offset) => _high.Read(Address(offset));
+
+    public override void WriteRomLow(int offset, byte value) => _low.Write(Address(offset), value);
+
+    public override void WriteRomHigh(int offset, byte value) => _high.Write(Address(offset), value);
 
     public override void WriteIo1(byte offset, byte value)
     {
@@ -92,15 +99,19 @@ internal sealed class EasyFlashCartridge : Cartridge
     public override void WriteIo2(byte offset, byte value) => _ram[offset] = value;
 
     // The RAM keeps what it holds through a reset. Programs use it to
-    // leave word for whatever starts next.
+    // leave word for whatever starts next. The flash chips keep what
+    // they hold too, but a command left half given is dropped, since a
+    // chip stuck waiting for the rest of one wouldn't read back the
+    // program that starts the machine. Whether the board's reset line
+    // really reaches the chips I don't know.
     public override void Reset()
     {
         _bank = 0;
         _control = 0;
+        _low.Reset();
+        _high.Reset();
     }
 
-    // A bank the image left out is flash that was never written, which
-    // reads as all ones.
-    private byte Read(byte[]?[] chips, int offset) =>
-        chips[_bank] is { } rom ? rom[offset % rom.Length] : (byte)0xFF;
+    // Where in a chip an address in the bank that's showing is.
+    private int Address(int offset) => (_bank * BankSize) + (offset & (BankSize - 1));
 }

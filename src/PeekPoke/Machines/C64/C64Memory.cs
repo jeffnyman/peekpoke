@@ -207,9 +207,23 @@ public sealed class C64Memory : IBus, IVicMemory
         }
 
         // An Ultimax cartridge leaves the machine with 4K of RAM. Writes
-        // anywhere else have nowhere to go.
+        // anywhere else have nowhere to go, except the two areas where
+        // the cartridge is: this is the one arrangement in which the
+        // machine selects the cartridge for writes as well as reads,
+        // and a cartridge with memory that can be written gets them.
         if (Ultimax && address >= 0x1000)
         {
+            switch (address)
+            {
+                case >= 0x8000 and <= 0x9FFF:
+                    Cartridge!.WriteRomLow(address - 0x8000, value);
+                    break;
+
+                case >= 0xE000:
+                    Cartridge!.WriteRomHigh(address - 0xE000, value);
+                    break;
+            }
+
             return;
         }
 
