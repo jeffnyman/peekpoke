@@ -29,14 +29,47 @@ public sealed class CrtFile
     private const string Signature = "C64 CARTRIDGE   ";
     private const int UsualHeader = 0x40;
     private const int ChipHeader = 0x10;
+    private const int NameLength = 0x20;
 
-    private CrtFile(string name, int hardwareType, bool exromLine, bool gameLine, IReadOnlyList<CrtChip> chips)
+    /// <summary>Creates a cartridge image from its parts.</summary>
+    /// <param name="name">The cartridge's name: up to 32 plain ASCII characters.</param>
+    /// <param name="hardwareType">The number of the cartridge's design.</param>
+    /// <param name="exromLine">How the cartridge leaves the EXROM line at the start: <see langword="true"/> for high.</param>
+    /// <param name="gameLine">How the cartridge leaves the GAME line at the start: <see langword="true"/> for high.</param>
+    /// <param name="chips">The chips, in the order the file should have them. There has to be at least one.</param>
+    /// <exception cref="ArgumentException">
+    /// The name is too long or isn't plain ASCII, the design number
+    /// doesn't fit in the file's two bytes, or there are no chips.
+    /// </exception>
+    public CrtFile(string name, int hardwareType, bool exromLine, bool gameLine, IEnumerable<CrtChip> chips)
     {
+        ArgumentNullException.ThrowIfNull(name);
+        ArgumentNullException.ThrowIfNull(chips);
+
+        if (name.Length > NameLength || name.Any(letter => letter is < ' ' or > '~'))
+        {
+            throw new ArgumentException(
+                $"A cartridge image's name is up to {NameLength} plain ASCII characters.",
+                nameof(name));
+        }
+
+        if (hardwareType is < 0 or > ushort.MaxValue)
+        {
+            throw new ArgumentException(
+                $"A cartridge design's number is from 0 to {ushort.MaxValue}.",
+                nameof(hardwareType));
+        }
+
         Name = name;
         HardwareType = hardwareType;
         ExromLine = exromLine;
         GameLine = gameLine;
-        Chips = chips;
+        Chips = [.. chips];
+
+        if (Chips.Count == 0)
+        {
+            throw new ArgumentException("A cartridge image needs at least one chip in it.", nameof(chips));
+        }
     }
 
     /// <summary>The cartridge's name as the file gives it. Often empty.</summary>
@@ -103,7 +136,10 @@ public sealed class CrtFile
         var hardwareType = BinaryPrimitives.ReadUInt16BigEndian(bytes[0x16..]);
         var exromLine = bytes[0x18] != 0;
         var gameLine = bytes[0x19] != 0;
-        var name = Encoding.ASCII.GetString(bytes[0x20..0x40]).TrimEnd('\0', ' ');
+        // Whatever is in the name field that isn't a plain character
+        // is read as a question mark, so the name can always be shown
+        // and written back.
+        var name = new string([.. Encoding.ASCII.GetString(bytes[0x20..0x40]).TrimEnd('\0', ' ').Select(letter => letter is < ' ' or > '~' ? '?' : letter)]);
 
         var chips = new List<CrtChip>();
         while (position < bytes.Length)
@@ -117,6 +153,7 @@ public sealed class CrtFile
             }
 
             var packetLength = BinaryPrimitives.ReadUInt32BigEndian(chip[0x04..]);
+            var kind = BinaryPrimitives.ReadUInt16BigEndian(chip[0x08..]);
             var bank = BinaryPrimitives.ReadUInt16BigEndian(chip[0x0A..]);
             var loadAddress = BinaryPrimitives.ReadUInt16BigEndian(chip[0x0C..]);
             var size = BinaryPrimitives.ReadUInt16BigEndian(chip[0x0E..]);
@@ -128,7 +165,7 @@ public sealed class CrtFile
                     nameof(bytes));
             }
 
-            chips.Add(new CrtChip(bank, loadAddress, chip.Slice(ChipHeader, size)));
+            chips.Add(new CrtChip(bank, loadAddress, chip.Slice(ChipHeader, size), kind));
 
             // The packet's own length is the thing to step by, but a file
             // that gets it wrong shouldn't send this around in circles.
@@ -141,5 +178,51 @@ public sealed class CrtFile
         }
 
         return new CrtFile(name, hardwareType, exromLine, gameLine, chips);
+    }
+
+    /// <summary>Writes the image out as the bytes of a <c>.crt</c> file.</summary>
+    /// <returns>The whole file.</returns>
+    /// <exception cref="InvalidOperationException">
+    /// A chip has a bank number or a size that doesn't fit in the two
+    /// bytes the format gives each.
+    /// </exception>
+    /// <remarks>
+    /// The file says it's version 1.0 of the format, with the usual
+    /// 64-byte header. Reading it back with <see cref="Parse"/> gives
+    /// the same name, design, lines and chips.
+    /// </remarks>
+    public byte[] ToBytes()
+    {
+        var bytes = new byte[UsualHeader + Chips.Sum(chip => ChipHeader + chip.Data.Length)];
+
+        Encoding.ASCII.GetBytes(Signature).CopyTo(bytes, 0);
+        BinaryPrimitives.WriteUInt32BigEndian(bytes.AsSpan(0x10), UsualHeader);
+        bytes[0x14] = 0x01;
+        BinaryPrimitives.WriteUInt16BigEndian(bytes.AsSpan(0x16), (ushort)HardwareType);
+        bytes[0x18] = (byte)(ExromLine ? 1 : 0);
+        bytes[0x19] = (byte)(GameLine ? 1 : 0);
+        Encoding.ASCII.GetBytes(Name).CopyTo(bytes, 0x20);
+
+        var position = UsualHeader;
+        foreach (var chip in Chips)
+        {
+            if (chip.Bank is < 0 or > ushort.MaxValue || chip.Data.Length > ushort.MaxValue || chip.Kind is < 0 or > ushort.MaxValue)
+            {
+                throw new InvalidOperationException(
+                    $"The chip for bank {chip.Bank} has {chip.Data.Length:N0} bytes, and a cartridge image has no way to write that down.");
+            }
+
+            var packet = bytes.AsSpan(position, ChipHeader + chip.Data.Length);
+            Encoding.ASCII.GetBytes("CHIP").CopyTo(packet);
+            BinaryPrimitives.WriteUInt32BigEndian(packet[0x04..], (uint)packet.Length);
+            BinaryPrimitives.WriteUInt16BigEndian(packet[0x08..], (ushort)chip.Kind);
+            BinaryPrimitives.WriteUInt16BigEndian(packet[0x0A..], (ushort)chip.Bank);
+            BinaryPrimitives.WriteUInt16BigEndian(packet[0x0C..], chip.LoadAddress);
+            BinaryPrimitives.WriteUInt16BigEndian(packet[0x0E..], (ushort)chip.Data.Length);
+            chip.Data.CopyTo(packet[ChipHeader..]);
+            position += packet.Length;
+        }
+
+        return bytes;
     }
 }

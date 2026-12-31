@@ -28,6 +28,9 @@ internal sealed class EasyFlashCartridge : Cartridge
     private const int BankSize = 0x2000;
     private const int BankCount = 64;
 
+    private const int HardwareType = 32;
+    private const int FlashKind = 2;
+
     private const byte GameBit = 0x01;
     private const byte ExromBit = 0x02;
     private const byte ModeBit = 0x04;
@@ -36,11 +39,15 @@ internal sealed class EasyFlashCartridge : Cartridge
     private readonly FlashChip _high = new();
     private readonly byte[] _ram = new byte[0x100];
 
+    private readonly string _name;
+
     private int _bank;
     private byte _control;
 
     public EasyFlashCartridge(CrtFile image)
     {
+        _name = image.Name;
+
         foreach (var chip in image.Chips)
         {
             if (chip.Data.Length == 0)
@@ -66,6 +73,12 @@ internal sealed class EasyFlashCartridge : Cartridge
 
             flash.Fill(chip.Bank * BankSize, chip.Data);
         }
+    }
+
+    public override bool Changed
+    {
+        get => _low.Changed || _high.Changed;
+        set => _low.Changed = _high.Changed = value;
     }
 
     public override bool GameLine => (_control & ModeBit) != 0 && (_control & GameBit) == 0;
@@ -97,6 +110,36 @@ internal sealed class EasyFlashCartridge : Cartridge
     public override byte? ReadIo2(byte offset) => _ram[offset];
 
     public override void WriteIo2(byte offset, byte value) => _ram[offset] = value;
+
+    // The image of an EasyFlash has the two chips' banks turn about,
+    // with each bank marked as flash memory and the second chip's given
+    // the $A000 address. A bank that's all ones is flash nobody has
+    // written, and is left out, which is what keeps these files from
+    // all being a megabyte.
+    public override CrtFile ToCrt()
+    {
+        var chips = new List<CrtChip>();
+        for (var bank = 0; bank < BankCount; bank++)
+        {
+            foreach (var (flash, loadAddress) in new[] { (_low, (ushort)0x8000), (_high, (ushort)0xA000) })
+            {
+                var contents = flash.Contents(bank * BankSize, BankSize);
+                if (contents.ContainsAnyExcept((byte)0xFF))
+                {
+                    chips.Add(new CrtChip(bank, loadAddress, contents, FlashKind));
+                }
+            }
+        }
+
+        // An image has to have a chip in it, even for a cartridge
+        // that's been wiped clean.
+        if (chips.Count == 0)
+        {
+            chips.Add(new CrtChip(0, 0x8000, _low.Contents(0, BankSize), FlashKind));
+        }
+
+        return new CrtFile(_name, HardwareType, exromLine: true, gameLine: false, chips);
+    }
 
     // The RAM keeps what it holds through a reset. Programs use it to
     // leave word for whatever starts next. The flash chips keep what

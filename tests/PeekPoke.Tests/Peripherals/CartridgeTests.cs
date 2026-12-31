@@ -643,6 +643,177 @@ public sealed class CartridgeTests
         Assert.Equal(0xA0, cartridge.ReadRomHigh(0x1000));
     }
 
+    // A cartridge knows whether a program has changed what it holds,
+    // so whoever is looking after it knows there's something to save.
+    [Fact]
+    public void EasyFlashSaysItHasChangedOnceAProgramStoresSomething()
+    {
+        var cartridge = EasyFlash();
+        Assert.False(cartridge.Changed);
+
+        cartridge.WriteRomLow(0x1000, 0x00);
+        Unlock(cartridge.WriteRomLow, 0x90);
+        cartridge.WriteRomLow(0x0000, 0xF0);
+        Assert.False(cartridge.Changed);
+
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomLow(0x1000, 0x00);
+        Assert.True(cartridge.Changed);
+
+        cartridge.Changed = false;
+        Assert.False(cartridge.Changed);
+
+        Unlock(cartridge.WriteRomHigh, 0x80);
+        Unlock(cartridge.WriteRomHigh, null);
+        cartridge.WriteRomHigh(0x0000, 0x30);
+        Assert.True(cartridge.Changed);
+
+        cartridge.Changed = false;
+        Assert.False(cartridge.Changed);
+    }
+
+    // Programming a byte with what it already holds, or erasing a
+    // sector that's already blank, changes nothing, and saying it had
+    // would send people off to save a file that's the same as before.
+    [Fact]
+    public void EasyFlashHasNotChangedIfWhatWasStoredIsWhatWasThere()
+    {
+        var image = CrtFile.Parse(new CrtBuilder(32, exromLine: true, gameLine: false)
+            .Chip(0, 0xA000, 0x2000, 0xA0)
+            .Build());
+        var cartridge = Cartridge.FromCrt(image);
+
+        Unlock(cartridge.WriteRomHigh, 0xA0);
+        cartridge.WriteRomHigh(0x1000, 0xA0);
+        Unlock(cartridge.WriteRomHigh, 0xA0);
+        cartridge.WriteRomHigh(0x1000, 0xFF);
+        Unlock(cartridge.WriteRomLow, 0x80);
+        Unlock(cartridge.WriteRomLow, null);
+        cartridge.WriteRomLow(0x0000, 0x30);
+
+        Assert.False(cartridge.Changed);
+    }
+
+    // The cartridge comes back out as an image with what was written
+    // in it, and that image makes a cartridge that reads the same.
+    [Fact]
+    public void EasyFlashComesBackOutAsAnImageWithWhatWasWritten()
+    {
+        var cartridge = EasyFlash();
+        cartridge.WriteIo1(0x00, 0x09);
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomLow(0x1234, 0x00);
+        Unlock(cartridge.WriteRomHigh, 0xA0);
+        cartridge.WriteRomHigh(0x0042, 0x01);
+
+        var image = cartridge.ToCrt();
+        Assert.NotNull(image);
+        var copy = Cartridge.FromCrt(CrtFile.Parse(image.ToBytes()));
+
+        Assert.False(copy.Changed);
+        for (var bank = 0; bank < 64; bank++)
+        {
+            copy.WriteIo1(0x00, (byte)bank);
+            Assert.Equal(0x40 + bank, copy.ReadRomLow(0x0000));
+            Assert.Equal(0xA0 + bank, copy.ReadRomHigh(0x1FFF));
+        }
+
+        copy.WriteIo1(0x00, 0x09);
+        Assert.Equal(0x00, copy.ReadRomLow(0x1234));
+        Assert.Equal(0x01, copy.ReadRomHigh(0x0042));
+    }
+
+    // What the image looks like: design 32, the lines as an EasyFlash
+    // starts with them, the name it came in with, and the banks of the
+    // two chips turn about, each marked as flash and 8K long.
+    [Fact]
+    public void EasyFlashImageHasTheTwoChipsBanksTurnAbout()
+    {
+        var image = EasyFlash().ToCrt();
+
+        Assert.NotNull(image);
+        Assert.Equal(32, image.HardwareType);
+        Assert.True(image.ExromLine);
+        Assert.False(image.GameLine);
+        Assert.Equal("TEST", image.Name);
+        Assert.Equal(128, image.Chips.Count);
+        for (var index = 0; index < 128; index++)
+        {
+            var chip = image.Chips[index];
+            Assert.Equal(index / 2, chip.Bank);
+            Assert.Equal(index % 2 == 0 ? 0x8000 : 0xA000, chip.LoadAddress);
+            Assert.Equal(2, chip.Kind);
+            Assert.Equal(0x2000, chip.Data.Length);
+            Assert.Equal((index % 2 == 0 ? 0x40 : 0xA0) + (index / 2), chip.Data[0x1FFF]);
+        }
+    }
+
+    // Flash that's all ones is flash nobody has written. Those banks
+    // are left out of the image, including ones a program has erased,
+    // and a bank with a single byte written is kept whole.
+    [Fact]
+    public void EasyFlashImageLeavesOutBanksWithNothingWritten()
+    {
+        var cartridge = Cartridge.FromCrt(CrtFile.Parse(new CrtBuilder(32, exromLine: true, gameLine: false)
+            .Chip(0, 0xE000, 0x2000, 0xE0)
+            .Chip(8, 0x8000, 0x2000, 0x48)
+            .Chip(20, 0x8000, 0x2000, 0xFF)
+            .Build()));
+        Unlock(cartridge.WriteRomLow, 0x80);
+        Unlock(cartridge.WriteRomLow, null);
+        cartridge.WriteIo1(0x00, 0x08);
+        cartridge.WriteRomLow(0x0000, 0x30);
+        cartridge.WriteIo1(0x00, 0x3F);
+        Unlock(cartridge.WriteRomHigh, 0xA0);
+        cartridge.WriteRomHigh(0x1FFF, 0x7F);
+
+        var image = cartridge.ToCrt();
+
+        Assert.NotNull(image);
+        Assert.Equal([(0, 0xA000), (63, 0xA000)], image.Chips.Select(chip => (chip.Bank, (int)chip.LoadAddress)));
+        Assert.Equal(0xE0, image.Chips[0].Data[0]);
+        Assert.Equal(0x7F, image.Chips[1].Data[0x1FFF]);
+        Assert.Equal(0xFF, image.Chips[1].Data[0x1FFE]);
+    }
+
+    // An image can't be empty, so an EasyFlash wiped clean still gives
+    // one chip, of nothing.
+    [Fact]
+    public void EasyFlashWipedCleanStillGivesAnImage()
+    {
+        var cartridge = Cartridge.FromCrt(CrtFile.Parse(new CrtBuilder(32, exromLine: true, gameLine: false)
+            .Chip(0, 0xA000, 0x2000, 0xA0)
+            .Build()));
+        Unlock(cartridge.WriteRomHigh, 0x80);
+        Unlock(cartridge.WriteRomHigh, null);
+        cartridge.WriteRomHigh(0x0555, 0x10);
+
+        var image = cartridge.ToCrt();
+
+        Assert.NotNull(image);
+        var chip = Assert.Single(image.Chips);
+        Assert.Equal(0x2000, chip.Data.Length);
+        Assert.DoesNotContain(chip.Data.ToArray(), value => value != 0xFF);
+        Assert.NotNull(Cartridge.FromCrt(CrtFile.Parse(image.ToBytes())));
+    }
+
+    // A cartridge of plain ROM never changes, and has nothing to give
+    // back that the file it came from doesn't already have.
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    [InlineData(19)]
+    public void CartridgeOfPlainRomNeverChangesAndHasNoImageToGive(int hardwareType)
+    {
+        var cartridge = Banked(hardwareType, banks: 1, exromLine: false, gameLine: true);
+
+        cartridge.WriteRomLow(0x0000, 0x00);
+        cartridge.Changed = true;
+
+        Assert.False(cartridge.Changed);
+        Assert.Null(cartridge.ToCrt());
+    }
+
     [Fact]
     public void CartridgeOfPlainRomTakesNoNoticeOfWrites()
     {
