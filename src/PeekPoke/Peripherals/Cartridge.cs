@@ -114,9 +114,11 @@ public abstract class Cartridge
     /// <remarks>
     /// The designs it knows: plain cartridges of 8K and 16K, plain
     /// Ultimax cartridges, Simons' BASIC, Ocean, the C64 Game System,
-    /// Dinamic, and Magic Desk. Between them those cover most cartridge
-    /// games. Freezer cartridges, RAM expansions, and anything with
-    /// memory a program can write to aren't here yet.
+    /// Dinamic, Magic Desk, and EasyFlash. Between them those cover
+    /// most cartridge games. An EasyFlash here is read-only: a program
+    /// that tries to save into the cartridge's flash memory finds
+    /// nothing changes. Freezer cartridges and RAM expansions aren't
+    /// here yet.
     /// </remarks>
     public static Cartridge FromCrt(CrtFile image)
     {
@@ -130,6 +132,7 @@ public abstract class Cartridge
             15 => new GameSystemCartridge(image),
             17 => new DinamicCartridge(image),
             19 => new MagicDeskCartridge(image),
+            32 => new EasyFlashCartridge(image),
             _ => throw new NotSupportedException(
                 $"This is a type {image.HardwareType} cartridge, which PeekPoke doesn't know how to be yet."),
         };

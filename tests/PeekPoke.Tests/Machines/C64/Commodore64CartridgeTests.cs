@@ -35,6 +35,41 @@ public sealed class Commodore64CartridgeTests
         Assert.InRange(c64.Cpu.PC, 0xE005, 0xE008);
     }
 
+    // An EasyFlash starts the same way, from the top of its second
+    // chip's first bank, and then switches banks under its own feet.
+    // Here bank 0 asks for bank 1 and falls through into it, and bank 1
+    // fetches a border color from the first chip. Bank 0 has a red
+    // border waiting at the same spot in case the switch never happens.
+    [Fact]
+    public void EasyFlashStartsFromItsFirstBankAndSwitchesToAnother()
+    {
+        var first = new byte[0x2000];
+        byte[] askForBankOne = [0xA9, 0x01, 0x8D, 0x00, 0xDE];
+        byte[] redBorder = [0xA9, 0x02, 0x8D, 0x20, 0xD0, 0x4C, 0x0A, 0xE0];
+        askForBankOne.CopyTo(first, 0);
+        redBorder.CopyTo(first, 5);
+        first[0x1FFC] = 0x00;
+        first[0x1FFD] = 0xE0;
+
+        var second = new byte[0x2000];
+        byte[] borderFromTheFirstChip = [0xAD, 0x00, 0x80, 0x8D, 0x20, 0xD0, 0x4C, 0x0B, 0xE0];
+        borderFromTheFirstChip.CopyTo(second, 5);
+
+        var image = new CrtBuilder(32, exromLine: true, gameLine: false)
+            .Chip(0, 0xA000, first)
+            .Chip(0, 0x8000, 0x2000, 0x02)
+            .Chip(1, 0xA000, second)
+            .Chip(1, 0x8000, 0x2000, 0x05)
+            .Build();
+
+        var c64 = new Commodore64(TestRoms.Create()) { Cartridge = Cartridge.FromCrt(CrtFile.Parse(image)) };
+        c64.Reset();
+        c64.Run(100);
+
+        Assert.Equal(0x05, c64.Vic.Read(0xD020) & 0x0F);
+        Assert.InRange(c64.Cpu.PC, 0xE00B, 0xE00E);
+    }
+
     // The shortcut that serves files to LOAD works by watching for the
     // CPU to arrive at the KERNAL's LOAD entry. With an Ultimax
     // cartridge in, that address is the cartridge's, and whatever is
