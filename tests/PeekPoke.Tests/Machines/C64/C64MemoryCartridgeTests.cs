@@ -151,6 +151,43 @@ public sealed class C64MemoryCartridgeTests
         Assert.Equal(0x22, memory.Ram[0xA000]);
     }
 
+    // The one time the machine selects a cartridge for a write is in
+    // the Ultimax arrangement, in the two areas where the cartridge is.
+    // A cartridge with memory that can be written depends on it.
+    [Fact]
+    public void UltimaxCartridgeIsHandedWritesToItsTwoAreas()
+    {
+        var cartridge = new TestCartridge().WithLines(exromLine: true, gameLine: false);
+        var memory = Create(cartridge);
+
+        memory.Write(0x8000, 0x11);
+        memory.Write(0x9FFF, 0x22);
+        memory.Write(0xE000, 0x33);
+        memory.Write(0xFFFF, 0x44);
+        memory.Write(0x7FFF, 0x55);
+        memory.Write(0xA000, 0x66);
+        memory.Write(0xCFFF, 0x77);
+
+        Assert.Equal(
+            ["write low:0000=11", "write low:1FFF=22", "write high:0000=33", "write high:1FFF=44"],
+            cartridge.Touched);
+    }
+
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public void OtherCartridgesAreNotHandedWrites(bool exromLine, bool gameLine)
+    {
+        var cartridge = new TestCartridge().WithLines(exromLine, gameLine);
+        var memory = Create(cartridge);
+
+        memory.Write(0x8000, 0x11);
+        memory.Write(0xA000, 0x22);
+        memory.Write(0xE000, 0x33);
+
+        Assert.Empty(cartridge.Touched);
+    }
+
     // The video chip normally never sees a cartridge. The Ultimax case
     // is the exception: the top half of the cartridge's second area
     // shows in the top quarter of the chip's window, and the character

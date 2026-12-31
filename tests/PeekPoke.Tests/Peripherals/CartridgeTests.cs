@@ -410,6 +410,253 @@ public sealed class CartridgeTests
         Assert.Equal(0xFF, cartridge.ReadRomHigh(0x0000));
     }
 
+    // Flash memory isn't RAM. A write that isn't part of a command
+    // stores nothing.
+    [Fact]
+    public void WritingToAnEasyFlashWithoutTheCommandStoresNothing()
+    {
+        var cartridge = EasyFlash();
+
+        cartridge.WriteRomLow(0x1000, 0x00);
+        cartridge.WriteRomHigh(0x1000, 0x00);
+
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x1000));
+        Assert.Equal(0xA0, cartridge.ReadRomHigh(0x1000));
+    }
+
+    // The program command stores one byte, and can only turn ones into
+    // zeros: what ends up there is what was there with the new byte's
+    // zeros knocked out of it.
+    [Theory]
+    [InlineData(0x0F, 0x03)]
+    [InlineData(0xFE, 0x42)]
+    [InlineData(0xFF, 0x43)]
+    [InlineData(0x00, 0x00)]
+    public void EasyFlashProgramCommandKnocksBitsOutOfOneByte(byte written, byte left)
+    {
+        var cartridge = EasyFlash();
+        cartridge.WriteIo1(0x00, 0x03);
+
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomLow(0x1234, written);
+
+        Assert.Equal(left, cartridge.ReadRomLow(0x1234));
+        Assert.Equal(0x43, cartridge.ReadRomLow(0x1233));
+        Assert.Equal(0x43, cartridge.ReadRomLow(0x1235));
+        Assert.Equal(0xA3, cartridge.ReadRomHigh(0x1234));
+    }
+
+    // One command, one byte. The write after it is back to meaning
+    // nothing.
+    [Fact]
+    public void EasyFlashProgramCommandCoversOnlyTheNextWrite()
+    {
+        var cartridge = EasyFlash();
+
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomLow(0x1000, 0x00);
+        cartridge.WriteRomLow(0x1001, 0x00);
+
+        Assert.Equal(0x00, cartridge.ReadRomLow(0x1000));
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x1001));
+    }
+
+    // Erasing is what gets ones back, and it takes a whole 64K sector
+    // with it: eight banks of the chip the command went to. The other
+    // chip and the neighboring sectors are left alone.
+    [Fact]
+    public void EasyFlashSectorEraseSetsEightBanksOfOneChipToAllOnes()
+    {
+        var cartridge = EasyFlash();
+        cartridge.WriteIo1(0x00, 0x0A);
+
+        Unlock(cartridge.WriteRomLow, 0x80);
+        Unlock(cartridge.WriteRomLow, null);
+        cartridge.WriteRomLow(0x0000, 0x30);
+
+        for (var bank = 0; bank < 64; bank++)
+        {
+            cartridge.WriteIo1(0x00, (byte)bank);
+            var erased = bank is >= 8 and <= 15;
+            Assert.Equal(erased ? 0xFF : 0x40 + bank, cartridge.ReadRomLow(0x0000));
+            Assert.Equal(erased ? 0xFF : 0x40 + bank, cartridge.ReadRomLow(0x1FFF));
+            Assert.Equal(0xA0 + bank, cartridge.ReadRomHigh(0x0000));
+        }
+    }
+
+    [Fact]
+    public void EasyFlashChipEraseSetsAllOfOneChipToAllOnes()
+    {
+        var cartridge = EasyFlash();
+
+        Unlock(cartridge.WriteRomHigh, 0x80);
+        Unlock(cartridge.WriteRomHigh, null);
+        cartridge.WriteRomHigh(0x0555, 0x10);
+
+        for (var bank = 0; bank < 64; bank += 9)
+        {
+            cartridge.WriteIo1(0x00, (byte)bank);
+            Assert.Equal(0xFF, cartridge.ReadRomHigh(0x0000));
+            Assert.Equal(0xFF, cartridge.ReadRomHigh(0x1FFF));
+            Assert.Equal(0x40 + bank, cartridge.ReadRomLow(0x0000));
+        }
+    }
+
+    // After an erase, a byte can be anything again.
+    [Fact]
+    public void EasyFlashSectorCanBeErasedAndThenProgrammed()
+    {
+        var cartridge = EasyFlash();
+
+        Unlock(cartridge.WriteRomLow, 0x80);
+        Unlock(cartridge.WriteRomLow, null);
+        cartridge.WriteRomLow(0x0000, 0x30);
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomLow(0x0100, 0xB7);
+
+        Assert.Equal(0xB7, cartridge.ReadRomLow(0x0100));
+    }
+
+    // The chip only looks at the low eleven address lines for the
+    // unlock writes, so they work from whichever bank is showing.
+    [Fact]
+    public void EasyFlashUnlockWritesWorkFromAnyBank()
+    {
+        var cartridge = EasyFlash();
+        cartridge.WriteIo1(0x00, 0x05);
+
+        cartridge.WriteRomLow(0x0D55, 0xAA);
+        cartridge.WriteRomLow(0x1AAA, 0x55);
+        cartridge.WriteRomLow(0x1555, 0xA0);
+        cartridge.WriteRomLow(0x0000, 0x00);
+
+        Assert.Equal(0x00, cartridge.ReadRomLow(0x0000));
+    }
+
+    // The unlock is there so stray writes can't do damage. Get any step
+    // of it wrong and the chip forgets the whole thing.
+    [Theory]
+    [InlineData(0x0554, 0xAA, 0x02AA, 0x55, 0x0555, 0xA0)]
+    [InlineData(0x0555, 0xAB, 0x02AA, 0x55, 0x0555, 0xA0)]
+    [InlineData(0x0555, 0xAA, 0x02AB, 0x55, 0x0555, 0xA0)]
+    [InlineData(0x0555, 0xAA, 0x02AA, 0x54, 0x0555, 0xA0)]
+    [InlineData(0x0555, 0xAA, 0x02AA, 0x55, 0x0556, 0xA0)]
+    [InlineData(0x0555, 0xAA, 0x02AA, 0x55, 0x0555, 0xA1)]
+    public void EasyFlashForgetsACommandWithAStepWrong(
+        int first, byte firstValue, int second, byte secondValue, int third, byte thirdValue)
+    {
+        var cartridge = EasyFlash();
+
+        cartridge.WriteRomLow(first, firstValue);
+        cartridge.WriteRomLow(second, secondValue);
+        cartridge.WriteRomLow(third, thirdValue);
+        cartridge.WriteRomLow(0x1000, 0x00);
+
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x1000));
+    }
+
+    // The erase command wants its own unlock before the final step, and
+    // gives up the same way if that goes wrong.
+    [Fact]
+    public void EasyFlashEraseNeedsItsSecondUnlock()
+    {
+        var cartridge = EasyFlash();
+
+        Unlock(cartridge.WriteRomLow, 0x80);
+        cartridge.WriteRomLow(0x0000, 0x30);
+        cartridge.WriteRomLow(0x0000, 0x30);
+
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x0000));
+    }
+
+    // Each chip keeps track of its own commands. Unlocking one doesn't
+    // open the other.
+    [Fact]
+    public void EasyFlashChipsTakeTheirCommandsSeparately()
+    {
+        var cartridge = EasyFlash();
+
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomHigh(0x1000, 0x00);
+
+        Assert.Equal(0xA0, cartridge.ReadRomHigh(0x1000));
+
+        cartridge.WriteRomLow(0x1000, 0x00);
+        Assert.Equal(0x00, cartridge.ReadRomLow(0x1000));
+    }
+
+    // Programs ask the chip what it is before they trust it with
+    // anything. Until told to go back to reading, it answers with the
+    // maker's number, its own, and whether the sector is protected.
+    [Fact]
+    public void EasyFlashChipSaysWhatItIsWhenAsked()
+    {
+        var cartridge = EasyFlash();
+
+        Unlock(cartridge.WriteRomLow, 0x90);
+
+        Assert.Equal(0x01, cartridge.ReadRomLow(0x0000));
+        Assert.Equal(0xA4, cartridge.ReadRomLow(0x0001));
+        Assert.Equal(0x00, cartridge.ReadRomLow(0x0002));
+        Assert.Equal(0xA0, cartridge.ReadRomHigh(0x0000));
+
+        cartridge.WriteRomLow(0x0000, 0x00);
+        Assert.Equal(0x01, cartridge.ReadRomLow(0x0000));
+
+        cartridge.WriteRomLow(0x0000, 0xF0);
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x0000));
+    }
+
+    // The reset command also calls off a command that's half given.
+    [Fact]
+    public void EasyFlashResetCommandCallsOffAHalfGivenCommand()
+    {
+        var cartridge = EasyFlash();
+
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomLow(0x0000, 0xFF);
+        Unlock(cartridge.WriteRomLow, null);
+        cartridge.WriteRomLow(0x0000, 0xF0);
+        cartridge.WriteRomLow(0x0555, 0xA0);
+        cartridge.WriteRomLow(0x1000, 0x00);
+
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x1000));
+    }
+
+    // What was written is still there after a reset, but a command left
+    // hanging isn't, or the chip wouldn't read back the program that
+    // starts the machine.
+    [Fact]
+    public void ResetKeepsWhatAnEasyFlashHadWrittenAndDropsACommandLeftHanging()
+    {
+        var cartridge = EasyFlash();
+        Unlock(cartridge.WriteRomLow, 0xA0);
+        cartridge.WriteRomLow(0x1000, 0x00);
+        Unlock(cartridge.WriteRomLow, 0x90);
+        Unlock(cartridge.WriteRomHigh, 0xA0);
+
+        cartridge.Reset();
+        cartridge.WriteRomHigh(0x1000, 0x00);
+
+        Assert.Equal(0x40, cartridge.ReadRomLow(0x0000));
+        Assert.Equal(0x00, cartridge.ReadRomLow(0x1000));
+        Assert.Equal(0xA0, cartridge.ReadRomHigh(0x1000));
+    }
+
+    [Fact]
+    public void CartridgeOfPlainRomTakesNoNoticeOfWrites()
+    {
+        var cartridge = Plain(exromLine: false, gameLine: false, builder => builder
+            .Chip(0, 0x8000, 0x2000, 0x81)
+            .Chip(0, 0xA000, 0x2000, 0xA1));
+
+        cartridge.WriteRomLow(0x0000, 0x00);
+        cartridge.WriteRomHigh(0x0000, 0x00);
+
+        Assert.Equal(0x81, cartridge.ReadRomLow(0x0000));
+        Assert.Equal(0xA1, cartridge.ReadRomHigh(0x0000));
+    }
+
     [Theory]
     [InlineData(64, 0x8000, 0x2000)]
     [InlineData(0, 0x8000, 0x4000)]
@@ -436,6 +683,18 @@ public sealed class CartridgeTests
 
     private static Cartridge Plain(bool exromLine, bool gameLine, Func<CrtBuilder, CrtBuilder> chips) =>
         Cartridge.FromCrt(CrtFile.Parse(chips(new CrtBuilder(0, exromLine, gameLine)).Build()));
+
+    // The two writes that open a flash chip to a command, and then the
+    // command, if there is one.
+    private static void Unlock(Action<int, byte> write, byte? command)
+    {
+        write(0x0555, 0xAA);
+        write(0x02AA, 0x55);
+        if (command is { } value)
+        {
+            write(0x0555, value);
+        }
+    }
 
     // An EasyFlash with all 64 banks of both chips filled: the first
     // chip's with $40 plus the bank number, the second's with $A0 plus

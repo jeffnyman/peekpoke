@@ -40,6 +40,10 @@ internal sealed class TestCartridge : Cartridge
 
     public override byte ReadRomHigh(int offset) => offset >= 0x1000 ? (byte)(offset >> 8) : RomHighFill;
 
+    public override void WriteRomLow(int offset, byte value) => Touched.Add($"write low:{offset:X4}={value:X2}");
+
+    public override void WriteRomHigh(int offset, byte value) => Touched.Add($"write high:{offset:X4}={value:X2}");
+
     public override byte? ReadIo1(byte offset)
     {
         Touched.Add($"read 1:{offset:X2}");

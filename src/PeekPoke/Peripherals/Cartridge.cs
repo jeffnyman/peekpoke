@@ -58,6 +58,36 @@ public abstract class Cartridge
     /// <returns>The byte there.</returns>
     public abstract byte ReadRomHigh(int offset);
 
+    /// <summary>
+    /// Writes to the first of the cartridge's two ROM areas. Most
+    /// cartridges hold plain ROM and take no notice.
+    /// </summary>
+    /// <param name="offset">How far into the area, from 0 to $1FFF.</param>
+    /// <param name="value">The byte written.</param>
+    /// <remarks>
+    /// The machine only selects the cartridge for a write while the
+    /// GAME line alone is low. With any other setting of the two lines
+    /// a write to these addresses goes to the machine's own RAM and the
+    /// cartridge never hears of it.
+    /// </remarks>
+    public virtual void WriteRomLow(int offset, byte value)
+    {
+    }
+
+    /// <summary>
+    /// Writes to the second of the cartridge's two ROM areas, at
+    /// $E000-$FFFF. Most cartridges hold plain ROM and take no notice.
+    /// </summary>
+    /// <param name="offset">How far into the area, from 0 to $1FFF.</param>
+    /// <param name="value">The byte written.</param>
+    /// <remarks>
+    /// As with <see cref="WriteRomLow"/>, this only happens while the
+    /// GAME line alone is low.
+    /// </remarks>
+    public virtual void WriteRomHigh(int offset, byte value)
+    {
+    }
+
     /// <summary>Reads from the cartridge's first I/O page, $DE00-$DEFF.</summary>
     /// <param name="offset">Which address in the page, from 0 to $FF.</param>
     /// <returns>
@@ -115,10 +145,10 @@ public abstract class Cartridge
     /// The designs it knows: plain cartridges of 8K and 16K, plain
     /// Ultimax cartridges, Simons' BASIC, Ocean, the C64 Game System,
     /// Dinamic, Magic Desk, and EasyFlash. Between them those cover
-    /// most cartridge games. An EasyFlash here is read-only: a program
-    /// that tries to save into the cartridge's flash memory finds
-    /// nothing changes. Freezer cartridges and RAM expansions aren't
-    /// here yet.
+    /// most cartridge games. A program can write to an EasyFlash's
+    /// flash memory, and what it writes stays for as long as the
+    /// cartridge object does. Freezer cartridges and RAM expansions
+    /// aren't here yet.
     /// </remarks>
     public static Cartridge FromCrt(CrtFile image)
     {
