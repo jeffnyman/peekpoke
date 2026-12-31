@@ -3,7 +3,7 @@
   <PropertyGroup>
     <IsPackable>true</IsPackable>
     <PackageId>PeekPoke</PackageId>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
     <Authors>Jeff Nyman</Authors>
     <Description>A cleanroom Commodore 64 emulator core. Headless and deterministic: you bring the ROMs and the screen.</Description>
     <PackageTags>commodore;c64;emulator;6502;6510;sid;vic-ii;retro</PackageTags>
