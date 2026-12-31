@@ -48,6 +48,7 @@ public sealed class C64Memory : IBus, IVicMemory
     // behind it doesn't read as any fixed value. It reads as whatever was
     // left on the bus.
     private byte _lastOnBus;
+    private ExpansionSide? _expansion;
 
     /// <summary>Creates the memory for a machine with the given ROMs.</summary>
     /// <param name="roms">The ROM images to map in.</param>
@@ -178,6 +179,13 @@ public sealed class C64Memory : IBus, IVicMemory
     /// <inheritdoc />
     public byte Read(ushort address)
     {
+        // While a cartridge has the bus, the CPU's address never gets
+        // onto it, so nothing answers and no chip sees a read.
+        if (CpuCutOff)
+        {
+            return _lastOnBus;
+        }
+
         var value = ReadVisible(address);
         _lastOnBus = value;
         return value;
@@ -186,18 +194,45 @@ public sealed class C64Memory : IBus, IVicMemory
     /// <inheritdoc />
     public void Write(ushort address, byte value)
     {
-        _lastOnBus = value;
+        // A write the CPU makes while a cartridge has the bus goes
+        // nowhere, for the same reason.
+        if (CpuCutOff)
+        {
+            return;
+        }
+
+        Cartridge?.SeeWrite(address, value);
 
         switch (address)
         {
+            // The processor port is inside the CPU, and a write to it
+            // never drives the data bus. The RAM underneath is still
+            // told to store something, and what it gets is whatever the
+            // video chip left on the bus in the first half of the cycle.
             case 0x0000:
+                _ram[0] = _vic?.BusData ?? _lastOnBus;
                 Port.Direction = value;
                 return;
 
             case 0x0001:
+                _ram[1] = _vic?.BusData ?? _lastOnBus;
                 Port.Latch = value;
                 return;
         }
+
+        WriteVisible(address, value);
+    }
+
+    // The machine as the expansion port gets to it.
+    internal IExpansionPort Expansion => _expansion ??= new ExpansionSide(this);
+
+    // Whether a cartridge is holding the DMA line low, which takes the
+    // CPU off the bus.
+    internal bool CpuCutOff { get; set; }
+
+    private void WriteVisible(ushort address, byte value)
+    {
+        _lastOnBus = value;
 
         if (address is >= 0xD000 and <= 0xDFFF && IoVisible)
         {
@@ -405,6 +440,36 @@ public sealed class C64Memory : IBus, IVicMemory
         else if (address >= 0xDF00)
         {
             Cartridge?.WriteIo2((byte)address, value);
+        }
+    }
+
+    // What a cartridge that has taken the bus reads and writes through.
+    // It sees memory laid out the way the CPU left it, with one
+    // difference: the processor port at addresses 0 and 1 is inside the
+    // CPU, so from out here those two are the RAM underneath.
+    private sealed class ExpansionSide(C64Memory memory) : IExpansionPort
+    {
+        public bool BusAvailable => memory._vic?.BusAvailableEarly ?? true;
+
+        public bool BusTaken => memory._vic?.BusTaken ?? false;
+
+        public byte Read(ushort address)
+        {
+            var value = address < 2 ? memory._ram[address] : memory.ReadVisible(address);
+            memory._lastOnBus = value;
+            return value;
+        }
+
+        public void Write(ushort address, byte value)
+        {
+            if (address < 2)
+            {
+                memory._lastOnBus = value;
+                memory._ram[address] = value;
+                return;
+            }
+
+            memory.WriteVisible(address, value);
         }
     }
 }

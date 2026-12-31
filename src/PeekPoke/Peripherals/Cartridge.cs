@@ -120,6 +120,46 @@ public abstract class Cartridge
     }
 
     /// <summary>
+    /// The state of the DMA line: <see langword="true"/> for high, which
+    /// is where it rests, and <see langword="false"/> while the cartridge
+    /// pulls it low to take the bus away from the CPU.
+    /// </summary>
+    /// <remarks>
+    /// With the line low the CPU stops at its next read, the way it does
+    /// for the video chip, and it's cut off from the bus at once: a write
+    /// it was in the middle of goes nowhere. The cartridge can then read
+    /// and write the machine's memory itself, from <see cref="Tick"/>.
+    /// </remarks>
+    public virtual bool DmaLine => true;
+
+    /// <summary>
+    /// The state of the port's IRQ line: <see langword="true"/> for high,
+    /// which is where it rests, and <see langword="false"/> while the
+    /// cartridge pulls it low to interrupt the CPU.
+    /// </summary>
+    public virtual bool IrqLine => true;
+
+    /// <summary>
+    /// Called once every clock cycle, in the half of the cycle that
+    /// belongs to the CPU and just before the CPU gets its turn.
+    /// </summary>
+    /// <param name="port">The machine, as seen from the port.</param>
+    public virtual void Tick(IExpansionPort port)
+    {
+    }
+
+    /// <summary>
+    /// Called with every write the CPU makes, wherever it's going. The
+    /// address lines all run to the port, so a cartridge can watch for
+    /// a write to an address that isn't its own.
+    /// </summary>
+    /// <param name="address">The address written to.</param>
+    /// <param name="value">The byte written.</param>
+    public virtual void SeeWrite(ushort address, byte value)
+    {
+    }
+
+    /// <summary>
     /// Whether a program has changed what the cartridge holds since it
     /// was made or last saved. Only a cartridge with memory that can be
     /// written ever says yes. After saving what <see cref="ToCrt"/>
@@ -170,8 +210,9 @@ public abstract class Cartridge
     /// Dinamic, Magic Desk, and EasyFlash. Between them those cover
     /// most cartridge games. A program can write to an EasyFlash's
     /// flash memory, and <see cref="ToCrt"/> gives the cartridge back
-    /// as an image with what was written. Freezer cartridges and RAM
-    /// expansions aren't here yet.
+    /// as an image with what was written. Freezer cartridges aren't
+    /// here yet. A RAM expansion isn't an image at all: make a
+    /// <see cref="RamExpansionUnit"/> and plug that in.
     /// </remarks>
     public static Cartridge FromCrt(CrtFile image)
     {

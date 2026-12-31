@@ -80,7 +80,18 @@ if (c64.Cartridge is { Changed: true } cartridge && cartridge.ToCrt() is { } ima
 }
 ```
 
-Loading that way is instant, because no drive is involved: the machine catches the C64 asking for a file and hands it over. Software that talks to the drive itself, such as a fast loader, needs the real thing, and that's here too. It wants the 1541's own ROM, and it's as slow as a 1541 was.
+The other thing that goes in that port is a RAM Expansion Unit: Commodore's 1700, 1764 and 1750, with 128K, 256K or 512K of extra memory that programs reach through a controller at `$DF00`. It isn't an image, so you just make one. Sizes up to 16 MB work too, for software written for the expanded units.
+
+```csharp
+var unit = new RamExpansionUnit(512);
+c64.Cartridge = unit;
+c64.Reset();
+
+// Its memory is yours to fill beforehand or keep afterwards.
+File.WriteAllBytes("expansion.reu", unit.Memory.ToArray());
+```
+
+Loading through a `FileSource` is instant, because no drive is involved: the machine catches the C64 asking for a file and hands it over. Software that talks to the drive itself, such as a fast loader, needs the real thing, and that's here too. It wants the 1541's own ROM, and it's as slow as a 1541 was.
 
 ```csharp
 // A whole 1541 on the serial bus, running its own program.
@@ -143,7 +154,7 @@ Recording starts where the tape is and wipes everything after that point, which 
 
 ## What's in it, and what isn't
 
-In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg`, `.t64` and `.d64` loading, `.crt` cartridges of the common kinds, a true 1541 disk drive that reads and writes `.d64` and `.g64` disks, and a cassette deck that plays and records `.tap` tapes.
+In: the 6510 with every opcode, documented or not, the VIC-II with all its graphics modes and sprites, cycle for cycle, the SID with its filter, both CIAs, the keyboard, two joysticks, `.prg`, `.t64` and `.d64` loading, `.crt` cartridges of the common kinds, the RAM Expansion Unit, a true 1541 disk drive that reads and writes `.d64` and `.g64` disks, and a cassette deck that plays and records `.tap` tapes.
 
 Not yet: NTSC and the Commodore 128.
 

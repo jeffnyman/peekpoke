@@ -377,6 +377,115 @@ public sealed class ViceTestProgramTests
         "SID/wf12nsr/wf12nsr.prg",
     ];
 
+    // Programs for the RAM Expansion Unit, each with the size of unit
+    // the collection's own list says to give it. Most of the timing
+    // ones carry tables measured on a real unit and compare byte for
+    // byte. Left out:
+    //
+    //   detectsize/detectreu       Loads at $0800 and isn't BASIC, so
+    //                              the runner here can't start it.
+    //   reutiming2/e, e3, e4, e5,  Their tables are from a machine with
+    //   e6, f3, f4, g3, g4         the later video chip, which leaves
+    //                              something different on the bus in a
+    //                              few places. The same programs with
+    //                              tables from the earlier chip, the
+    //                              one modeled here, are the -m2 ones,
+    //                              and all of those pass.
+    private static readonly (string Name, int Kilobytes)[] RamExpansionPrograms =
+    [
+        ("REU/64ktransfer/toc64.prg", 512),
+        ("REU/64ktransfer/toreu.prg", 512),
+        ("REU/bonzai/spritetiming.prg", 512),
+        ("REU/bonzai/checkchar.prg", 512),
+        ("REU/bonzai/reudetect.prg", 512),
+        ("REU/colorram/colorram.prg", 512),
+        ("REU/cpuport/cpuport.prg", 512),
+        ("REU/floatingbus/floating.prg", 256),
+        ("REU/floatingbus/floating-a.prg", 256),
+        ("REU/floatingbus/floating-b.prg", 256),
+        ("REU/floatingbus/floating3a.prg", 256),
+        ("REU/floatingbus/floating4a.prg", 256),
+        ("REU/floatingbus/floating4b.prg", 256),
+        ("REU/floatingbus/floating4c.prg", 256),
+        ("REU/floatingbus/floating4d.prg", 256),
+        ("REU/ioglitch/ioglitch.prg", 512),
+        ("REU/mirrors/mirrors128k.prg", 128),
+        ("REU/mirrors/mirrors256k.prg", 256),
+        ("REU/mirrors/mirrors512k.prg", 512),
+        ("REU/mirrors/mirrors1m.prg", 1024),
+        ("REU/mirrors/mirrors2m.prg", 2048),
+        ("REU/mirrors/mirrors4m.prg", 4096),
+        ("REU/mirrors/mirrors8m.prg", 8192),
+        ("REU/mirrors/mirrors16m.prg", 16384),
+        ("REU/misc/bitfill-auto.prg", 512),
+        ("REU/misc/twoblocks-auto.prg", 512),
+        ("REU/misc/twoblocks-ff00-auto.prg", 512),
+        ("REU/misc/wheels.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test1.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test1-timing.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test2.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test2-timing.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test3.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test3-timing.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test4.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test4-timing.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test5.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test5-timing.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test6.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test6-timing.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test7.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test7-timing.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test8.prg", 512),
+        ("REU/QuickReuTest-1.1.1/quickreu-test8-timing.prg", 512),
+        ("REU/reutiming/reutiming.prg", 512),
+        ("REU/reutiming2/e2.prg", 512),
+        ("REU/reutiming2/f.prg", 512),
+        ("REU/reutiming2/f2.prg", 512),
+        ("REU/reutiming2/g.prg", 512),
+        ("REU/reutiming2/g2.prg", 512),
+        ("REU/reutiming2/e-m2.prg", 512),
+        ("REU/reutiming2/e2-m2.prg", 512),
+        ("REU/reutiming2/e3-m2.prg", 512),
+        ("REU/reutiming2/e4-m2.prg", 512),
+        ("REU/reutiming2/e5-m2.prg", 512),
+        ("REU/reutiming2/e6-m2.prg", 512),
+        ("REU/reutiming2/f-m2.prg", 512),
+        ("REU/reutiming2/f2-m2.prg", 512),
+        ("REU/reutiming2/f3-m2.prg", 512),
+        ("REU/reutiming2/f4-m2.prg", 512),
+        ("REU/reutiming2/g-m2.prg", 512),
+        ("REU/reutiming2/g2-m2.prg", 512),
+        ("REU/reutiming2/g3-m2.prg", 512),
+        ("REU/reutiming2/g4-m2.prg", 512),
+        ("REU/rmw-trigger/rmwtrigger-rom.prg", 512),
+        ("REU/rmw-trigger/rmwtrigger-ram.prg", 512),
+    ];
+
+    // The ones judged by what's on the screen. The pictures show the
+    // frame after the one the program finishes in. Left out:
+    //
+    //   reutiming2/c               One line of the picture has a pause
+    //                              in the transfer where no bad line
+    //                              or sprite explains one. The
+    //                              collection's list has it down as
+    //                              failing elsewhere too.
+    private static readonly string[] RamExpansionPicturePrograms =
+    [
+        "REU/badoublewrite/badoublewrite.prg",
+        "REU/reutiming2/a.prg",
+        "REU/reutiming2/a2.prg",
+        "REU/reutiming2/b.prg",
+        "REU/reutiming2/b2.prg",
+        "REU/reutiming2/b3.prg",
+        "REU/reutiming2/c2.prg",
+        "REU/reutiming2/d.prg",
+        "REU/reutiming2/d2.prg",
+        "REU/xfertiming/xfertiming-cmp.prg",
+        "REU/xfertiming/xfertiming-swap.prg",
+        "REU/xfertiming/xfertiming-swap2.prg",
+        "REU/xfertiming/xfertiming-toc64.prg",
+        "REU/xfertiming/xfertiming-toreu.prg",
+    ];
 
     // Programs that hand the disk drive a program of its own and judge
     // what comes back. The machine's half of each still loads the quick
@@ -514,6 +623,54 @@ public sealed class ViceTestProgramTests
         }
 
         RunAll(SlowSoundPrograms, budget: 160_000_000);
+    }
+
+    [Fact]
+    public void RamExpansionProgramsPass()
+    {
+        var roms = LocalRoms.RequireC64();
+        var programs = RamExpansionPrograms.ToDictionary(program => program.Name, program => (Program: LoadProgram(program.Name), program.Kilobytes));
+        var complaints = new ConcurrentDictionary<string, string>();
+
+        Parallel.ForEach(programs, program =>
+        {
+            var unit = new RamExpansionUnit(program.Value.Kilobytes);
+            if (Run(roms, program.Value.Program, budget: 100_000_000, cartridge: unit) is { } complaint)
+            {
+                complaints[program.Key] = complaint;
+            }
+        });
+
+        Assert.True(
+            complaints.IsEmpty,
+            $"{complaints.Count} of {RamExpansionPrograms.Length} programs didn't pass."
+            + Environment.NewLine
+            + string.Join(
+                Environment.NewLine,
+                complaints.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}:{Environment.NewLine}{pair.Value}")));
+    }
+
+    [Fact]
+    public void RamExpansionProgramsDrawTheRightPicture()
+    {
+        var roms = LocalRoms.RequireC64();
+        var programs = RamExpansionPicturePrograms.ToDictionary(name => name, name => (Program: LoadProgram(name), Picture: LoadPicture(name)));
+        var complaints = new ConcurrentDictionary<string, string>();
+
+        Parallel.ForEach(programs, program =>
+        {
+            var unit = new RamExpansionUnit(512);
+            if (ComparePicture(roms, program.Value.Program, program.Value.Picture, unit, frames: 2) is { } complaint)
+            {
+                complaints[program.Key] = complaint;
+            }
+        });
+
+        Assert.True(
+            complaints.IsEmpty,
+            $"{complaints.Count} of {RamExpansionPicturePrograms.Length} pictures didn't match."
+            + Environment.NewLine
+            + string.Join(Environment.NewLine, complaints.OrderBy(pair => pair.Key).Select(pair => $"{pair.Key}: {pair.Value}")));
     }
 
     [Fact]
@@ -715,9 +872,10 @@ public sealed class ViceTestProgramTests
 
     // Returns nothing if the screen matched the picture once the program
     // said it was done, or a description of how it didn't.
-    private static string? ComparePicture(C64RomSet roms, PrgFile program, byte[] picture)
+    private static string? ComparePicture(
+        C64RomSet roms, PrgFile program, byte[] picture, Cartridge? cartridge = null, int frames = 1)
     {
-        var (c64, result) = Start(roms, program, budget: 100_000_000, step: 1);
+        var (c64, result) = Start(roms, program, budget: 100_000_000, step: 1, cartridge: cartridge);
         if (c64 is null)
         {
             return "The machine never got to its prompt.";
@@ -729,15 +887,20 @@ public sealed class ViceTestProgramTests
         }
 
         // The program stops partway down a frame. Finishing that frame
-        // gives the picture.
-        c64.RunFrame();
+        // gives the picture, for a program that draws the same thing
+        // every frame. One that says it's done before it has drawn a
+        // whole frame needs the frame after as well.
+        for (var frame = 0; frame < frames; frame++)
+        {
+            c64.RunFrame();
+        }
 
-        var frame = c64.Vic.Frame;
+        var shown = c64.Vic.Frame;
         var differing = 0;
         var first = -1;
         for (var index = 0; index < picture.Length; index++)
         {
-            if (frame[index] != picture[index])
+            if (shown[index] != picture[index])
             {
                 differing++;
                 if (first < 0)
@@ -754,9 +917,10 @@ public sealed class ViceTestProgramTests
 
     // Returns nothing if the program reported success, or what it reported
     // and what was on the screen if it didn't.
-    private static string? Run(C64RomSet roms, PrgFile program, long budget, Drive1541? drive = null)
+    private static string? Run(
+        C64RomSet roms, PrgFile program, long budget, Drive1541? drive = null, Cartridge? cartridge = null)
     {
-        var (c64, result) = Start(roms, program, budget, step: 20_000, drive);
+        var (c64, result) = Start(roms, program, budget, step: 20_000, drive, cartridge);
         if (c64 is null)
         {
             return "The machine never got to its prompt.";
@@ -780,9 +944,9 @@ public sealed class ViceTestProgramTests
     // is one, goes on the bus, but the program itself still loads the
     // quick way.
     private static (Commodore64? Machine, int? Result) Start(
-        C64RomSet roms, PrgFile program, long budget, int step, Drive1541? drive = null)
+        C64RomSet roms, PrgFile program, long budget, int step, Drive1541? drive = null, Cartridge? cartridge = null)
     {
-        var c64 = new Commodore64(roms) { FileSource = new SingleFileSource(program), Drive = drive };
+        var c64 = new Commodore64(roms) { FileSource = new SingleFileSource(program), Drive = drive, Cartridge = cartridge };
 
         int? result = null;
         c64.Memory.IoWritten = (address, value) =>
