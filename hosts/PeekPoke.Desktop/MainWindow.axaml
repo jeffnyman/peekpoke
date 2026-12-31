@@ -16,7 +16,8 @@
       </MenuItem>
       <MenuItem Header="_Machine">
         <MenuItem Header="_Reset" Click="OnResetClicked" />
-        <MenuItem Header="_Unplug cartridge" Click="OnUnplugClicked" />
+        <MenuItem x:Name="CartridgeSaveAs" Header="_Save cartridge as..." IsEnabled="False" Click="OnSaveCartridgeClicked" />
+        <MenuItem x:Name="CartridgeUnplug" Header="_Unplug cartridge" IsEnabled="False" Click="OnUnplugClicked" />
       </MenuItem>
       <MenuItem Header="_Drive">
         <MenuItem x:Name="DriveQuick" Header="_Quick loading" ToggleType="Radio" IsChecked="True" Click="OnDriveChanged" />
